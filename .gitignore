@@ -17,3 +17,4 @@ dist/
 .dev.vars*
 .wrangler/
 .DS_Store
+!auth.sql

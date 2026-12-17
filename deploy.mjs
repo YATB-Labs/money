@@ -5,7 +5,9 @@ const {
   CF_API_TOKEN: token,
   DB_ID: db,
   KV_ID: kv,
-  OWNER_KEY: key,
+  OWNER_EMAIL: email,
+  AUTH_SECRET: secret,
+  INVITATION: invite,
   WORKER_NAME: name,
 } = process.env;
 if (
@@ -13,7 +15,10 @@ if (
   !token ||
   !db ||
   !kv ||
-  !/^[a-f0-9]{64}$/.test(key || "") ||
+  !email?.includes("@") ||
+  !/^[a-f0-9]{64}$/.test(secret || "") ||
+  !/^[a-f0-9]{64}$/.test(invite || "") ||
+  secret === invite ||
   !name ||
   !/^[a-z0-9-]+$/.test(name)
 )
@@ -47,7 +52,10 @@ if (
     "Worker exists. Use --update only for your own Money deployment.",
   );
 await cf("/d1/database/" + db + "/query", "POST", {
-  sql: readFileSync("schema.sql", "utf8"),
+  sql:
+    readFileSync("schema.sql", "utf8") +
+    "\n" +
+    readFileSync("auth.sql", "utf8"),
 });
 const form = new FormData();
 form.append(
@@ -55,17 +63,18 @@ form.append(
   JSON.stringify({
     main_module: "worker.mjs",
     compatibility_date: "2026-12-01",
+    compatibility_flags: ["nodejs_compat"],
     bindings: [
       { name: "DB", type: "d1", id: db },
       { name: "OAUTH_KV", type: "kv_namespace", namespace_id: kv },
       { name: "ORIGIN", type: "plain_text", text: origin },
       {
-        name: "OWNER_HASH",
+        name: "INVITE_HASH",
         type: "secret_text",
-        text: createHash("sha256")
-          .update("Bearer " + key)
-          .digest("hex"),
+        text: createHash("sha256").update(invite).digest("hex"),
       },
+      { name: "OWNER_EMAIL", type: "secret_text", text: email },
+      { name: "AUTH_SECRET", type: "secret_text", text: secret },
     ],
   }),
 );

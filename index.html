@@ -131,21 +131,56 @@
   </style>
   <main>
     <header>
-      <strong>Money</strong><button onclick="location.reload()">Lock</button>
+      <strong>Money</strong><button id="logout" hidden>Sign out</button>
     </header>
     <form id="unlock">
       <small>PRIVATE LEDGER</small>
       <h1>Welcome back</h1>
       <label
-        >Owner key<input
-          id="secret"
+        >Email<input type="email" id="email" autocomplete="username" required
+      /></label>
+      <label
+        >Password<input
           type="password"
+          id="secret"
+          autocomplete="current-password"
           required
-          autocomplete="off" /></label
-      ><button class="active">Unlock ledger</button>
+      /></label>
+      <label id="invitation" hidden
+        >Setup invitation<input id="invite" type="password" autocomplete="off"
+      /></label>
+      <button class="active" id="submit">Sign in</button>
+      <button type="button" id="passlogin">Use a passkey</button>
+      <p><button type="button" id="setup">First-time setup</button></p>
     </form>
     <p id="error" role="status"></p>
     <div id="app" hidden>
+      <details>
+        <summary>Account security</summary>
+        <section>
+          <button id="enroll">Add passkey</button>
+          <div id="keys"></div>
+          <form id="change" style="margin: 1rem 0">
+            <label
+              >Current password<input
+                type="password"
+                required
+                id="current"
+                autocomplete="current-password"
+            /></label>
+            <label
+              >New password (14–128 characters)<input
+                type="password"
+                required
+                minlength="14"
+                maxlength="128"
+                id="replacement"
+                autocomplete="new-password"
+            /></label>
+            <button>Change password</button>
+          </form>
+        </section>
+      </details>
       <nav id="tabs"></nav>
       <div class="row">
         <input type="month" id="month" aria-label="Month" /><button id="backup">
@@ -163,8 +198,7 @@
           .replaceAll("<", "&lt;")
           .replaceAll(">", "&gt;")
           .replaceAll('"', "&quot;");
-    let key,
-      rows = [],
+    let rows = [],
       prefs,
       tab = "Budget",
       search = "",
@@ -181,7 +215,6 @@
       const r = await fetch(path, {
         method: data ? "POST" : "GET",
         headers: {
-          Authorization: "Bearer " + key,
           "Content-Type": "application/json",
         },
         body: JSON.stringify(data),
@@ -189,18 +222,106 @@
       if (!r.ok)
         throw Error(
           r.status === 403
-            ? "Access denied. Check your owner key."
+            ? "Access denied. Sign in again."
             : "Request failed. Try again.",
         );
       return r.json();
     }
     window.onunhandledrejection = (e) =>
       ($("error").textContent = e.reason.message);
+    async function auth(path, body, invitation) {
+      const headers = { "Content-Type": "application/json" };
+      if (invitation) headers["X-Invitation"] = invitation;
+      const r = await fetch("/api/auth/" + path, {
+        headers,
+        method: body ? "POST" : "GET",
+        body: JSON.stringify(body),
+      });
+      if (!r.ok)
+        throw Error("Request failed. Check your credentials and try again.");
+      return r.json();
+    }
+    async function loadKeys() {
+      const keys = await auth("passkey/list-user-passkeys");
+      $("keys").replaceChildren();
+      for (const k of keys) {
+        const b = document.createElement("button");
+        b.textContent = "Remove " + (k.name || "passkey");
+        b.onclick = async () => {
+          if (confirm("Remove this passkey?")) {
+            await auth("passkey/delete-passkey", { id: k.id });
+            await loadKeys();
+          }
+        };
+        $("keys").append(b);
+      }
+    }
+    $("enroll").onclick = async () => {
+      const options = await auth("passkey/generate-register-options");
+      const credential = await navigator.credentials.create({
+        publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options),
+      });
+      await auth("passkey/verify-registration", {
+        response: credential.toJSON(),
+        name: "Passkey " + new Date().toLocaleDateString(),
+      });
+      await loadKeys();
+    };
+    $("passlogin").onclick = async () => {
+      const options = await auth("passkey/generate-authenticate-options");
+      const credential = await navigator.credentials.get({
+        publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options),
+      });
+      await auth("passkey/verify-authentication", {
+        response: credential.toJSON(),
+      });
+      await openLedger();
+    };
+    $("change").onsubmit = async (e) => {
+      e.preventDefault();
+      await auth("change-password", {
+        currentPassword: $("current").value,
+        newPassword: $("replacement").value,
+        revokeOtherSessions: true,
+      });
+      e.target.reset();
+      $("error").textContent = "Password updated.";
+    };
+    $("logout").onclick = async () => {
+      await auth("sign-out", {});
+      location.replace("/");
+    };
+    $("setup").onclick = () => {
+      const first = $("invitation").hidden;
+      $("invitation").hidden = !first;
+      $("setup").textContent = first ? "Back to sign in" : "First-time setup";
+      $("submit").textContent = first ? "Create account" : "Sign in";
+      $("secret").autocomplete = first ? "new-password" : "current-password";
+    };
     $("unlock").onsubmit = async (e) => {
       e.preventDefault();
-      key = $("secret").value.trim();
-      $("secret").value = "";
+      const setup = !$("invitation").hidden;
+      const data = {
+        email: $("email").value.trim(),
+        password: $("secret").value,
+      };
+      if (setup) data.name = "Owner";
+      await auth(
+        setup ? "sign-up/email" : "sign-in/email",
+        data,
+        setup ? $("invite").value : null,
+      );
+      e.target.reset();
+      await openLedger();
+    };
+    async function openLedger() {
+      if (location.pathname === "/authorize") {
+        location.reload();
+        return;
+      }
+      $("logout").hidden = false;
       $("error").textContent = "Loading ledger…";
+      loadKeys();
       prefs = await api("/settings");
       rows = [];
       while (true) {
@@ -214,7 +335,7 @@
       $("app").hidden = false;
       $("error").textContent = "";
       render();
-    };
+    }
     $("backup").onclick = () => {
       const a = document.createElement("a");
       a.download = "money.json";
@@ -239,9 +360,12 @@
     };
     let categories = [];
     async function budget(i) {
-      const name = i === undefined ? prompt("Category name")?.trim() : categories[i];
+      const name =
+        i === undefined ? prompt("Category name")?.trim() : categories[i];
       if (i === undefined && !name) return;
-      const v = prompt("Monthly limit in USD for " + name + " (0 clears the limit)");
+      const v = prompt(
+        "Monthly limit in USD for " + name + " (0 clears the limit)",
+      );
       if (!v || !/^\d+(\.\d{1,2})?$/.test(v)) return;
       await api("/budget", {
         category: name,
@@ -333,7 +457,11 @@
                 esc(c || "Uncategorized") +
                 "</b><small>" +
                 money(totals[i]) +
-                (limit ? " · " + money(Math.abs(limit - totals[i])) + (limit < totals[i] ? " over" : " left") : "") +
+                (limit
+                  ? " · " +
+                    money(Math.abs(limit - totals[i])) +
+                    (limit < totals[i] ? " over" : " left")
+                  : "") +
                 "</small></div>" +
                 (limit
                   ? '<progress value="' +
@@ -427,7 +555,7 @@
         h +=
           "<section><code>" +
           location.origin +
-          "/mcp</code><p>Add this URL to an OAuth MCP client. Use your owner key only on this site. Schedule the agent to submit posted transactions with stable IDs. Refresh the dashboard to see submissions.</p>" +
+          "/mcp</code><p>Add this URL to an OAuth MCP client. Sign in on this site to approve each connection. Schedule the agent to submit posted transactions with stable IDs. Refresh the dashboard to see submissions.</p>" +
           prefs.grants
             .map(
               (g, i) =>
@@ -440,6 +568,17 @@
             .join("") +
           "</section>";
       $("body").innerHTML = h;
+    }
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("pageshow", (e) => {
+        if (e.persisted) location.reload();
+      });
+      if (location.pathname === "/")
+        fetch("/session").then((r) => {
+          if (r.ok) openLedger();
+        });
+      if (!window.PublicKeyCredential?.parseCreationOptionsFromJSON)
+        $("enroll").hidden = $("passlogin").hidden = true;
     }
   </script>
 </html>

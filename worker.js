@@ -1,3 +1,4 @@
+import { makeAuth, authRoute } from "./auth.js";
 import OAuthProvider, {
   authorizationErrorRedirect,
 } from "@cloudflare/workers-oauth-provider";
@@ -22,16 +23,6 @@ const html = (s) =>
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
     },
   });
-async function owner(auth, env) {
-  if (!/^Bearer [a-f0-9]{64}$/.test(auth || "")) return false;
-  const hash = Array.from(
-    new Uint8Array(
-      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(auth)),
-    ),
-    (v) => v.toString(16).padStart(2, "0"),
-  ).join("");
-  return hash === env.OWNER_HASH;
-}
 const deny = () => new Response("Access denied", { status: 403, headers });
 const defaultHandler = {
   async fetch(r, env) {
@@ -45,6 +36,18 @@ const defaultHandler = {
       r.headers.get("Origin") !== u.origin
     )
       return deny();
+    const auth = makeAuth(env);
+    if (path.startsWith("/api/auth/")) return authRoute(r, env, auth);
+    const session = await auth.api.getSession({ headers: r.headers });
+    const signedIn =
+      session?.user.email.toLowerCase() === env.OWNER_EMAIL.toLowerCase();
+    if (!signedIn) {
+      if (path === "/authorize" && r.method === "GET") return html(page);
+      return deny();
+    }
+    if (r.method === "POST" && r.headers.get("Origin") !== u.origin)
+      return deny();
+    if (path === "/session") return Response.json({ ok: true }, { headers });
     if (path === "/authorize") {
       const q = await o.parseAuthRequest(r).catch(() => null);
       if (
@@ -58,7 +61,7 @@ const defaultHandler = {
         return deny();
       if (r.method === "GET")
         return html(
-          `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Authorize Money</title><main style="font:17px/1.6 system-ui;max-width:480px;margin:10vh auto;padding:24px;overflow-wrap:anywhere"><h1>Allow transaction submissions?</h1>Client ID <bdi>${escape(q.clientId)}</bdi><p>Redirect to <bdi>${escape(q.redirectUri)}</bdi></p><p>Only approve a client and callback you recognize. This allows ongoing submissions of transactions and categories to your review queue until revoked or expired. No ledger reads or bank access.</p><form method=post><input type=password required name=key placeholder="Owner key" autocomplete=off><button name=action value=yes>Allow</button><button formnovalidate name=action value=no>Deny</button></form></main>`,
+          `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Authorize Money</title><main style="font:17px/1.6 system-ui;max-width:480px;margin:10vh auto;padding:24px;overflow-wrap:anywhere"><h1>Allow transaction submissions?</h1>Client ID <bdi>${escape(q.clientId)}</bdi><p>Redirect to <bdi>${escape(q.redirectUri)}</bdi></p><p>Only approve a client and callback you recognize. This allows ongoing submissions of transactions and categories to your review queue until revoked or expired. No ledger reads or bank access.</p><form method=post><button name=action value=yes>Allow</button><button formnovalidate name=action value=no>Deny</button></form></main>`,
         );
       if (r.method !== "POST" || r.headers.get("Origin") !== u.origin)
         return deny();
@@ -68,7 +71,6 @@ const defaultHandler = {
           authorizationErrorRedirect(q, "access_denied"),
           303,
         );
-      if (!(await owner("Bearer " + f.get("key"), env))) return deny();
       const { redirectTo } = await o.completeAuthorization({
         request: q,
         userId: "owner",
@@ -84,7 +86,6 @@ const defaultHandler = {
         headers: { ...headers, Location: redirectTo },
       });
     }
-    if (!(await owner(r.headers.get("Authorization"), env))) return deny();
     const json = (x) => Response.json(x, { headers });
     if (path === "/data") {
       const after = Number(u.searchParams.get("after") || 0);

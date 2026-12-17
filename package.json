@@ -5,13 +5,15 @@
   "main": "worker.js",
   "scripts": {
     "test": "node --test",
-    "build": "esbuild worker.js --bundle --format=esm --external:cloudflare:workers --loader:.html=text --minify --outfile=dist/worker.mjs"
+    "build": "esbuild worker.js --bundle --format=esm --external:cloudflare:workers --external:node:* --conditions=workerd --loader:.html=text --minify --outfile=dist/worker.mjs"
   },
   "keywords": [],
   "author": "",
   "license": "MIT",
   "dependencies": {
+    "@better-auth/passkey": "^1.7.30",
     "@cloudflare/workers-oauth-provider": "^1.5.0",
+    "better-auth": "^1.7.30",
     "esbuild": "^0.28.2"
   },
   "type": "module"
