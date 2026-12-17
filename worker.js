@@ -1,3 +1,4 @@
+import { listConnections } from "./connections.js";
 import { makeAuth, authRoute } from "./auth.js";
 import OAuthProvider, {
   authorizationErrorRedirect,
@@ -99,11 +100,12 @@ const defaultHandler = {
         ).results,
       );
     }
+    if (path === "/connections" && r.method === "GET")
+      return json(await listConnections(o));
     if (path === "/settings")
       return json({
         views: (await DB.prepare("SELECT * FROM snapshots").all()).results,
         budgets: (await DB.prepare("SELECT * FROM budgets").all()).results,
-        grants: (await o.listUserGrants("owner")).items,
       });
     if (r.method === "POST") {
       const x = await r.json();

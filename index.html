@@ -128,6 +128,65 @@
     code {
       overflow-wrap: anywhere;
     }
+    .mcp h2 {
+      font-size: 20px;
+      margin: 0;
+    }
+    .mcp label,
+    .mcp details small {
+      display: block;
+      margin-top: 14px;
+      color: #546b64;
+    }
+    .mcp ol {
+      padding-left: 1.4rem;
+    }
+    .mcp li {
+      margin: 10px 0;
+      padding-left: 4px;
+    }
+    .mcp summary {
+      cursor: pointer;
+      color: #126459;
+      font-weight: 600;
+    }
+    .endpoint,
+    .connection-heading {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-top: 6px;
+    }
+    .endpoint input {
+      font: 14px monospace;
+      flex: 1 1 260px;
+      background: #f6f7f2;
+      min-width: 0;
+    }
+    .grant details {
+      margin-top: 7px;
+      font-size: 14px;
+    }
+    .grant button {
+      color: #963c30;
+    }
+    .grant button:hover {
+      background: #fcece6;
+    }
+    .mcp button:disabled {
+      opacity: 0.65;
+      cursor: wait;
+    }
+    @media (max-width: 520px) {
+      .mcp {
+        padding: 16px;
+      }
+      .grant div:first-child {
+        flex-basis: 100%;
+      }
+    }
   </style>
   <main>
     <header>
@@ -334,7 +393,7 @@
       $("unlock").hidden = true;
       $("app").hidden = false;
       $("error").textContent = "";
-      render();
+      chooseTab(location.hash === "#agents" ? "Agents" : "Budget");
     }
     $("backup").onclick = () => {
       const a = document.createElement("a");
@@ -384,10 +443,119 @@
       x.override = category;
       render();
     }
-    async function revoke(i) {
-      await api("/revoke", { id: prefs.grants[i].id });
-      prefs.grants.splice(i, 1);
+    let connections = null,
+      busy = false,
+      connectionNote = "";
+    const endpoint = location.origin + "/mcp";
+    function chooseTab(name) {
+      tab = name;
+      offset = 0;
+      if (typeof history !== "undefined")
+        history.replaceState(
+          null,
+          "",
+          name === "Agents" ? "#agents" : location.pathname,
+        );
       render();
+      if (name === "Agents") refreshConnections();
+    }
+    async function copyEndpoint(button) {
+      try {
+        await navigator.clipboard.writeText(endpoint);
+        button.textContent = "Copied";
+        setTimeout(() => (button.textContent = "Copy URL"), 2000);
+      } catch {
+        $("server-url").select();
+        button.textContent = "Selected · copy manually";
+      }
+    }
+    async function refreshConnections() {
+      if (busy) return;
+      busy = true;
+      connectionNote = "Checking connections…";
+      if (tab === "Agents") render();
+      try {
+        connections = await api("/connections");
+        connectionNote =
+          "Updated " +
+          new Date().toLocaleTimeString([], {
+            hour: "numeric",
+            minute: "2-digit",
+          });
+      } catch (e) {
+        connectionNote = "Could not refresh connections. " + e.message;
+      } finally {
+        busy = false;
+        if (tab === "Agents") render();
+      }
+    }
+    async function revoke(i) {
+      const grant = connections[i];
+      if (
+        busy ||
+        !confirm(
+          "Revoke access for " +
+            (grant.name || grant.clientId) +
+            "? This stops future submissions from this connection. Existing transactions will stay in Money.",
+        )
+      )
+        return;
+      busy = true;
+      connectionNote = "Revoking access…";
+      render();
+      try {
+        await api("/revoke", { id: grant.id });
+        connections = connections.filter((g) => g.id !== grant.id);
+        connectionNote =
+          "Access revoked. Changes may take a minute to appear everywhere.";
+      } catch (e) {
+        connectionNote = "Could not revoke access. " + e.message;
+      } finally {
+        busy = false;
+        if (tab === "Agents") render();
+      }
+    }
+    function agentsPanel() {
+      const when = (t) =>
+        new Date(t * 1000).toLocaleString(undefined, {
+          dateStyle: "medium",
+          timeStyle: "short",
+        });
+      const items = (connections || [])
+        .map((g, i) => {
+          const expired = g.expiresAt && g.expiresAt * 1000 <= Date.now();
+          return `<div class="row grant">
+          <div><bdi><b>${esc(g.name || "Unnamed client")}</b></bdi>
+          <small>Authorized ${esc(when(g.createdAt))}${g.expiresAt ? " · " + (expired ? "Expired " : "Expires ") + esc(when(g.expiresAt)) : ""}</small>
+          <details><summary>Connection details</summary>
+          <small>Client ID</small><code>${esc(g.clientId)}</code>
+          <small>Callback URL</small><code>${esc(g.callback || "Unavailable")}</code>
+          <small>Permissions</small><code>${esc(g.scope.join(", "))}</code></details></div>
+          <button ${busy ? "disabled" : ""} onclick="revoke(${i})">Revoke</button></div>`;
+        })
+        .join("");
+      return `<section class="mcp">
+        <h2>Connect an agent</h2>
+        <label for="server-url">MCP server URL</label>
+        <div class="endpoint"><input readonly id="server-url" value="${esc(endpoint)}"><button class="active" onclick="copyEndpoint(this)">Copy URL</button></div>
+        <ol>
+          <li>In your agent’s settings, add a <b>remote MCP server</b>. Name it Money and paste the URL above.</li>
+          <li>Choose <b>Streamable HTTP</b> and <b>OAuth</b>. Your client needs dynamic registration and PKCE (S256). Leave client credentials blank.</li>
+          <li>Sign in on <b>${esc(location.host)}</b>. Check the client ID and callback URL, then select <b>Allow</b>. Keep your Money password in Money.</li>
+          <li>Return to your agent and look for <code>submit_transactions</code> in its tools. Refresh the connections below to verify authorization.</li>
+        </ol>
+        <details><summary>Set up a transaction sync</summary>
+          <p>Connect your bank feed and set the schedule in your agent. Money accepts submissions only. Agents cannot read your ledger or connect to your bank through Money.</p>
+          <p>Ask your agent to submit posted USD transactions in batches of up to 50 with a stable transaction ID, account nickname, date, merchant, signed cents, category and type. Use positive amounts for spending and negative amounts for credits.</p>
+          <p>Repeated IDs are skipped. Check <b>Review</b> for new submissions and possible duplicates before accepting them into your budget.</p>
+        </details>
+      </section>
+      <section class="mcp">
+        <div class="connection-heading"><h2>MCP connections${connections ? " (" + connections.length + ")" : ""}</h2><button onclick="refreshConnections()" ${busy ? "disabled" : ""}>Refresh</button></div>
+        <p>These are OAuth authorizations. Pausing a sync leaves its connection in place. Client names are supplied by each app.</p>
+        <small role="status">${esc(connectionNote)}</small>
+        ${items || (connections ? "<p>No agents authorized yet.</p>" : "")}
+      </section>`;
     }
     function render() {
       $("month").hidden = !["Budget", "Transactions"].includes(tab);
@@ -411,7 +579,7 @@
           (t) =>
             '<button class="' +
             (tab === t ? "active" : "") +
-            '" onclick="tab=this.dataset.tab;offset=0;render()" data-tab="' +
+            '" onclick="chooseTab(this.dataset.tab)" data-tab="' +
             t +
             '">' +
             t +
@@ -551,22 +719,7 @@
                 "</pre></details></section>",
             )
             .join("") || "No snapshots.";
-      else
-        h +=
-          "<section><code>" +
-          location.origin +
-          "/mcp</code><p>Add this URL to an OAuth MCP client. Sign in on this site to approve each connection. Schedule the agent to submit posted transactions with stable IDs. Refresh the dashboard to see submissions.</p>" +
-          prefs.grants
-            .map(
-              (g, i) =>
-                "<div class=row><div>" +
-                esc(g.metadata?.callback || g.clientId) +
-                '</div><button onclick="revoke(' +
-                i +
-                ')">Revoke</button></div>',
-            )
-            .join("") +
-          "</section>";
+      else h += agentsPanel();
       $("body").innerHTML = h;
     }
     if (typeof window.addEventListener === "function") {
