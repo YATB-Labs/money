@@ -1,0 +1,31 @@
+# Money
+
+A single-owner USD budgeting dashboard with a write-only MCP tool. The dashboard uses one high-entropy key. Cloudflare D1 holds the ledger, decisions, monthly limits and optional snapshots. Workers KV holds OAuth state. No bank SDK, Plaid credentials, background polling, analytics or external frontend resources are required.
+
+## Self-host
+
+1. Use Node 22.23+ and a Cloudflare account with workers.dev enabled. Create a dedicated empty D1 database and a dedicated KV namespace. Only give trusted administrators access to this account. D1 contains plaintext financial records accessible to those administrators.
+2. Run `npm ci && npm test && npm run build`.
+3. Generate an owner key with `openssl rand -hex 32` and save it in a password manager. Use a private environment file outside the repository with mode 600. Set CF_ACCOUNT_ID, CF_API_TOKEN, DB_ID, KV_ID, WORKER_NAME and OWNER_KEY. The temporary deployment token needs Workers Scripts edit and D1 edit on this account. Use a new Worker name. Never share the deployment token or owner key with an agent.
+4. Run `node --env-file=/absolute/path/to/private.env deploy.mjs`. This initializes the schema, binds resources and enables the workers.dev endpoint. Open the printed address and enter the owner key. The sign-in page and OAuth discovery are public. The dashboard keeps the key in memory until a reload or Lock. For updates rebuild and append `--update` to the deploy command. Changing OWNER_KEY and redeploying rotates dashboard access. Separately revoke unwanted OAuth grants in Agents.
+5. Optional initial migration only. Run `python3 import.py /path/to/transactions.csv /private/path/import.sql` using the lowercase Copilot Money CSV headers. Import this sensitive SQL file into the empty initialized D1 ledger through D1 SQL import. Never combine multiple CSVs using these row-number IDs. Compare counts and totals before switching. Pending rows are historical snapshots and do not automatically settle.
+
+## Connect an agent
+
+Add the printed HTTPS URL with /mcp appended as a remote Streamable HTTP server. Use a client supporting dynamic registration, OAuth authorization code with S256 PKCE and the transactions:write scope. Check the callback and client ID on your own domain before entering the key. Agents can submit posted transactions only. The operator controls scheduling and bank access separately through an agent with both integration capabilities. Availability, fees and background permissions depend on that provider. Grant lists and revocation can take time to propagate. Reload to refresh. The idle refresh lifetime is 30 days.
+
+Suggested agent instruction
+
+> Each morning, fetch newly posted USD transactions since your last successful run with a three-day overlap. Use submit_transactions in batches of up to 50. Preserve stable provider IDs, use account nicknames, and categorize each item. Never include account numbers, credentials or bank tokens. Report errors and advance the checkpoint only after success. Do not infer a successful write from a failed tool call.
+
+Example arguments
+
+```json
+{"transactions":[{"transaction_id":"demo-001","account":"Daily card","date":"2026-01-02","name":"Market","amount_cents":2315,"category":"Groceries","type":"regular"}]}
+```
+
+Spending is positive, inflows negative. Types are regular, income and internal transfer. Reusing an ID leaves the first submission unchanged. Different connections may assign different IDs. Review flags same-day equal amounts for inspection. Accept or ignore submissions before they affect monthly totals. Edits preserve raw source data. Corrections, removals and pending-to-posted links are not synchronized. Use a consistent category spelling for monthly limits. Clear the month filter for all dates. Export all data downloads financial rows, decisions, snapshots and budgets as private JSON. It excludes authentication state. Use D1 exports for database restoration.
+
+## Operations
+
+Check Cloudflare usage and configure request limits for your deployment, especially public OAuth registration. Keep backups outside the repository. npm test uses an in-memory SQLite database. The deploy helper targets workers.dev only. MIT licensed.

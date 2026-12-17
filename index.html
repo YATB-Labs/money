@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Money • Personal ledger</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #f6f7f2;
+      color: #172f2b;
+      font: 15px/1.55 system-ui;
+      font-variant-numeric: tabular-nums;
+    }
+    main {
+      max-width: 1050px;
+      margin: auto;
+      padding: 4vw;
+    }
+    header,
+    nav,
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    header,
+    .row {
+      justify-content: space-between;
+    }
+    header {
+      padding-bottom: 20px;
+      border-bottom: 1px solid #d3ddd7;
+    }
+    strong {
+      font-size: 23px;
+      letter-spacing: -1px;
+    }
+    strong:before {
+      content: "◒";
+      color: #16856b;
+      margin-right: 9px;
+    }
+    h1 {
+      font: normal 42px Georgia;
+      letter-spacing: -1px;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      color: inherit;
+      background: white;
+      border: 1px solid #ccd5cf;
+      border-radius: 9px;
+      padding: 9px 14px;
+      max-width: 100%;
+    }
+    button {
+      cursor: pointer;
+    }
+    button:hover,
+    .active {
+      background: #164c40;
+      color: white;
+    }
+    section,
+    form {
+      padding: 24px;
+      border: 1px solid #dce2da;
+      border-radius: 16px;
+      background: white;
+      margin: 20px 0;
+    }
+    form {
+      max-width: 440px;
+      margin: 12vh auto;
+    }
+    form input {
+      width: 100%;
+      margin: 12px 0;
+    }
+    nav {
+      margin: 22px 0;
+    }
+    small,
+    p {
+      color: #546b64;
+    }
+    small {
+      display: block;
+    }
+    b {
+      font-weight: 600;
+    }
+    .row {
+      padding: 13px 0;
+      border-bottom: 1px solid #eee;
+      overflow-wrap: anywhere;
+    }
+    .row div:first-child {
+      flex: 1;
+      min-width: 130px;
+    }
+    pre {
+      white-space: pre-wrap;
+    }
+    progress {
+      accent-color: #158069;
+      max-width: 100%;
+    }
+    #error {
+      color: #953e23;
+    }
+    #stats {
+      display: flex;
+      gap: 5vw;
+      flex-wrap: wrap;
+      font-size: 26px;
+    }
+    #stats small {
+      font-size: 14px;
+    }
+    code {
+      overflow-wrap: anywhere;
+    }
+  </style>
+  <main>
+    <header>
+      <strong>Money</strong><button onclick="location.reload()">Lock</button>
+    </header>
+    <form id="unlock">
+      <small>PRIVATE LEDGER</small>
+      <h1>Welcome back</h1>
+      <label
+        >Owner key<input
+          id="secret"
+          type="password"
+          required
+          autocomplete="off" /></label
+      ><button class="active">Unlock ledger</button>
+    </form>
+    <p id="error" role="status"></p>
+    <div id="app" hidden>
+      <nav id="tabs"></nav>
+      <div class="row">
+        <input type="month" id="month" aria-label="Month" /><button id="backup">
+          Export all data
+        </button>
+      </div>
+      <div id="body"></div>
+    </div>
+  </main>
+  <script>
+    const $ = (s) => document.getElementById(s),
+      esc = (x) =>
+        String(x ?? "")
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;");
+    let key,
+      rows = [],
+      prefs,
+      tab = "Budget",
+      search = "",
+      offset = 0;
+    const money = (c) =>
+        (c / 100).toLocaleString("en-US", {
+          style: "currency",
+          currency: "USD",
+        }),
+      sum = (a) => a.reduce((v, x) => v + x.cents, 0),
+      cat = (x) => x.override ?? x.category,
+      waiting = (x) => x.source !== "copilot" && !x.state;
+    async function api(path, data) {
+      const r = await fetch(path, {
+        method: data ? "POST" : "GET",
+        headers: {
+          Authorization: "Bearer " + key,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(data),
+      });
+      if (!r.ok)
+        throw Error(
+          r.status === 403
+            ? "Access denied. Check your owner key."
+            : "Request failed. Try again.",
+        );
+      return r.json();
+    }
+    window.onunhandledrejection = (e) =>
+      ($("error").textContent = e.reason.message);
+    $("unlock").onsubmit = async (e) => {
+      e.preventDefault();
+      key = $("secret").value.trim();
+      $("secret").value = "";
+      $("error").textContent = "Loading ledger…";
+      prefs = await api("/settings");
+      rows = [];
+      while (true) {
+        const batch = await api("/data?after=" + (rows.at(-1)?.seq || 0));
+        rows.push(...batch);
+        if (batch.length < 1000) break;
+      }
+      rows.sort((a, b) => b.day.localeCompare(a.day) || b.seq - a.seq);
+      $("month").value = new Date().toLocaleDateString("sv-SE").slice(0, 7);
+      $("unlock").hidden = true;
+      $("app").hidden = false;
+      $("error").textContent = "";
+      render();
+    };
+    $("backup").onclick = () => {
+      const a = document.createElement("a");
+      a.download = "money.json";
+      a.href = URL.createObjectURL(
+        new Blob(
+          [
+            JSON.stringify({
+              rows,
+              views: prefs.views,
+              budgets: prefs.budgets,
+            }),
+          ],
+          { type: "application/json" },
+        ),
+      );
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    };
+    $("month").onchange = () => {
+      offset = 0;
+      render();
+    };
+    let categories = [];
+    async function budget(i) {
+      const name = i === undefined ? prompt("Category name")?.trim() : categories[i];
+      if (i === undefined && !name) return;
+      const v = prompt("Monthly limit in USD for " + name + " (0 clears the limit)");
+      if (!v || !/^\d+(\.\d{1,2})?$/.test(v)) return;
+      await api("/budget", {
+        category: name,
+        cents: Math.round(+v * 100),
+      });
+      prefs = await api("/settings");
+      render();
+    }
+    async function decide(i, state) {
+      const x = rows[i],
+        category =
+          state === "ignored" ? cat(x) : prompt("Confirm category", cat(x));
+      if (category === null) return;
+      await api("/review", { id: x.id, category, state });
+      x.state = state;
+      x.override = category;
+      render();
+    }
+    async function revoke(i) {
+      await api("/revoke", { id: prefs.grants[i].id });
+      prefs.grants.splice(i, 1);
+      render();
+    }
+    function render() {
+      $("month").hidden = !["Budget", "Transactions"].includes(tab);
+      if (tab === "Budget" && !$("month").value)
+        $("month").value = new Date().toLocaleDateString("sv-SE").slice(0, 7);
+      const queue = rows.filter(waiting),
+        month = rows.filter(
+          (x) =>
+            x.day.startsWith($("month").value) &&
+            !waiting(x) &&
+            x.state !== "ignored",
+        );
+      $("tabs").innerHTML = [
+        "Budget",
+        "Transactions",
+        "Review",
+        "Snapshots",
+        "Agents",
+      ]
+        .map(
+          (t) =>
+            '<button class="' +
+            (tab === t ? "active" : "") +
+            '" onclick="tab=this.dataset.tab;offset=0;render()" data-tab="' +
+            t +
+            '">' +
+            t +
+            (t === "Review" ? " · " + queue.length : "") +
+            "</button>",
+        )
+        .join("");
+      let h = "<h1>" + tab + "</h1>";
+      if (tab === "Budget") {
+        const posted = month.filter(
+            (x) =>
+              x.status === "posted" && JSON.parse(x.raw).excluded !== "true",
+          ),
+          spend = posted.filter((x) => x.kind === "regular"),
+          income = -sum(posted.filter((x) => x.kind === "income"));
+        h +=
+          "<section id=stats>" +
+          [
+            ["Income", income],
+            ["Spending", sum(spend)],
+            ["Net", income - sum(spend)],
+          ]
+            .map(
+              ([k, v]) => "<div><small>" + k + "</small>" + money(v) + "</div>",
+            )
+            .join("") +
+          "</section><p>Posted USD only · Transfers excluded · Limits repeat monthly</p><button onclick=budget()>Add category limit</button><section>";
+        categories = [
+          ...new Set([
+            ...spend.map(cat),
+            ...prefs.budgets.filter((x) => x.cents).map((x) => x.category),
+          ]),
+        ];
+        const totals = categories.map((c) =>
+          sum(spend.filter((x) => cat(x) === c)),
+        );
+        h +=
+          categories
+            .map((c, i) => {
+              const limit = prefs.budgets.find((x) => x.category === c)?.cents;
+              return (
+                "<div class=row><div><b>" +
+                esc(c || "Uncategorized") +
+                "</b><small>" +
+                money(totals[i]) +
+                (limit ? " · " + money(Math.abs(limit - totals[i])) + (limit < totals[i] ? " over" : " left") : "") +
+                "</small></div>" +
+                (limit
+                  ? '<progress value="' +
+                    Math.max(0, totals[i]) +
+                    '" max="' +
+                    limit +
+                    '"></progress>'
+                  : "") +
+                '<button onclick="budget(' +
+                i +
+                ')">' +
+                (limit ? money(limit) : "Set limit") +
+                "</button></div>"
+              );
+            })
+            .join("") || "No spending this month.";
+        h += "</section>";
+      } else if (tab === "Transactions" || tab === "Review") {
+        const review = tab === "Review";
+        if (!review)
+          h +=
+            '<input placeholder="Search all fields" value="' +
+            esc(search) +
+            '" onchange="search=this.value;offset=0;render()"> <button onclick="document.getElementById(\'month\').value=\'\';offset=0;render()">All dates</button>';
+        const list = review
+          ? queue
+          : month.filter((x) =>
+              (x.raw + cat(x)).toLowerCase().includes(search.toLowerCase()),
+            );
+        if (offset >= list.length) offset = 0;
+        h +=
+          "<p>" +
+          list.length +
+          " transactions" +
+          (review
+            ? " · All dates. Check for duplicates before accepting."
+            : "") +
+          "</p><section>";
+        for (const x of list.slice(offset, offset + 50)) {
+          const i = rows.indexOf(x),
+            possible =
+              review &&
+              rows.some(
+                (y) =>
+                  y.day === x.day &&
+                  y.cents === x.cents &&
+                  y !== x &&
+                  y.state !== "ignored",
+              );
+          h +=
+            "<div class=row><div><b>" +
+            esc(x.name) +
+            "</b><small>" +
+            esc(x.day + " · " + x.account + " · " + x.status) +
+            "</small>" +
+            esc(cat(x)) +
+            (possible ? " · Possible duplicate" : "") +
+            "</div><b>" +
+            money(x.cents) +
+            '</b><button onclick="decide(' +
+            i +
+            ",'accepted')\">" +
+            (review ? "Accept" : "Edit category") +
+            "</button>" +
+            (review
+              ? '<button onclick="decide(' + i + ",'ignored')\">Ignore</button>"
+              : "") +
+            "</div>";
+        }
+        h +=
+          "</section>" +
+          (offset
+            ? '<button onclick="offset-=50;render()">Previous</button>'
+            : "") +
+          (offset + 50 < list.length
+            ? '<button onclick="offset+=50;render()">Next</button>'
+            : "");
+      } else if (tab === "Snapshots")
+        h +=
+          prefs.views
+            .map(
+              (v) =>
+                "<section><details><summary>" +
+                esc(v.section + " · " + v.captured) +
+                "</summary><pre>" +
+                esc(v.content) +
+                "</pre></details></section>",
+            )
+            .join("") || "No snapshots.";
+      else
+        h +=
+          "<section><code>" +
+          location.origin +
+          "/mcp</code><p>Add this URL to an OAuth MCP client. Use your owner key only on this site. Schedule the agent to submit posted transactions with stable IDs. Refresh the dashboard to see submissions.</p>" +
+          prefs.grants
+            .map(
+              (g, i) =>
+                "<div class=row><div>" +
+                esc(g.metadata?.callback || g.clientId) +
+                '</div><button onclick="revoke(' +
+                i +
+                ')">Revoke</button></div>',
+            )
+            .join("") +
+          "</section>";
+      $("body").innerHTML = h;
+    }
+  </script>
+</html>

@@ -1,0 +1,18 @@
+{
+  "name": "money",
+  "version": "1.0.0",
+  "description": "",
+  "main": "worker.js",
+  "scripts": {
+    "test": "node --test",
+    "build": "esbuild worker.js --bundle --format=esm --external:cloudflare:workers --loader:.html=text --minify --outfile=dist/worker.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.5.0",
+    "esbuild": "^0.28.2"
+  },
+  "type": "module"
+}

@@ -1,0 +1,155 @@
+import OAuthProvider, {
+  authorizationErrorRedirect,
+} from "@cloudflare/workers-oauth-provider";
+import { apiHandler } from "./mcp.js";
+import page from "./index.html";
+const escape = (s) =>
+  String(s)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+const headers = {
+  "Cache-Control": "private, no-store",
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
+};
+const html = (s) =>
+  new Response(s, {
+    headers: {
+      ...headers,
+      "Content-Type": "text/html;charset=utf-8",
+      "Content-Security-Policy":
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+    },
+  });
+async function owner(auth, env) {
+  if (!/^Bearer [a-f0-9]{64}$/.test(auth || "")) return false;
+  const hash = Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(auth)),
+    ),
+    (v) => v.toString(16).padStart(2, "0"),
+  ).join("");
+  return hash === env.OWNER_HASH;
+}
+const deny = () => new Response("Access denied", { status: 403, headers });
+const defaultHandler = {
+  async fetch(r, env) {
+    const { DB, OAUTH_PROVIDER: o } = env,
+      u = new URL(r.url),
+      path = u.pathname;
+    if (path === "/") return html(page);
+    if (
+      r.method === "POST" &&
+      r.headers.has("Origin") &&
+      r.headers.get("Origin") !== u.origin
+    )
+      return deny();
+    if (path === "/authorize") {
+      const q = await o.parseAuthRequest(r).catch(() => null);
+      if (
+        !q ||
+        !q.codeChallenge ||
+        q.codeChallengeMethod !== "S256" ||
+        q.scope.some(
+          (s) => !["transactions:write", "offline_access"].includes(s),
+        )
+      )
+        return deny();
+      if (r.method === "GET")
+        return html(
+          `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Authorize Money</title><main style="font:17px/1.6 system-ui;max-width:480px;margin:10vh auto;padding:24px;overflow-wrap:anywhere"><h1>Allow transaction submissions?</h1>Client ID <bdi>${escape(q.clientId)}</bdi><p>Redirect to <bdi>${escape(q.redirectUri)}</bdi></p><p>Only approve a client and callback you recognize. This allows ongoing submissions of transactions and categories to your review queue until revoked or expired. No ledger reads or bank access.</p><form method=post><input type=password required name=key placeholder="Owner key" autocomplete=off><button name=action value=yes>Allow</button><button formnovalidate name=action value=no>Deny</button></form></main>`,
+        );
+      if (r.method !== "POST" || r.headers.get("Origin") !== u.origin)
+        return deny();
+      const f = await r.formData();
+      if (f.get("action") !== "yes")
+        return Response.redirect(
+          authorizationErrorRedirect(q, "access_denied"),
+          303,
+        );
+      if (!(await owner("Bearer " + f.get("key"), env))) return deny();
+      const { redirectTo } = await o.completeAuthorization({
+        request: q,
+        userId: "owner",
+        metadata: { callback: q.redirectUri },
+        scope: [
+          "transactions:write",
+          ...q.scope.filter((x) => x === "offline_access"),
+        ],
+        props: { role: "writer" },
+      });
+      return new Response(null, {
+        status: 303,
+        headers: { ...headers, Location: redirectTo },
+      });
+    }
+    if (!(await owner(r.headers.get("Authorization"), env))) return deny();
+    const json = (x) => Response.json(x, { headers });
+    if (path === "/data") {
+      const after = Number(u.searchParams.get("after") || 0);
+      return json(
+        (
+          await DB.prepare(
+            "SELECT l.rowid AS seq,l.*,d.state,d.category AS override FROM ledger l LEFT JOIN decisions d ON l.id=d.id WHERE l.rowid>? ORDER BY l.rowid LIMIT 1000",
+          )
+            .bind(after)
+            .all()
+        ).results,
+      );
+    }
+    if (path === "/settings")
+      return json({
+        views: (await DB.prepare("SELECT * FROM snapshots").all()).results,
+        budgets: (await DB.prepare("SELECT * FROM budgets").all()).results,
+        grants: (await o.listUserGrants("owner")).items,
+      });
+    if (r.method === "POST") {
+      const x = await r.json();
+      if (path === "/revoke" && typeof x.id === "string")
+        await o.revokeGrant(x.id, "owner");
+      else if (typeof x.category === "string" && x.category.length <= 250) {
+        if (path === "/budget" && Number.isSafeInteger(x.cents) && x.cents >= 0)
+          await DB.prepare("INSERT OR REPLACE INTO budgets VALUES(?,?)")
+            .bind(x.category, x.cents)
+            .run();
+        else if (
+          path === "/review" &&
+          ["accepted", "ignored"].includes(x.state)
+        )
+          await DB.prepare("INSERT OR REPLACE INTO decisions VALUES(?,?,?)")
+            .bind(x.id, x.state, x.category)
+            .run();
+        else return deny();
+      } else return deny();
+      return json({ ok: true });
+    }
+    return deny();
+  },
+};
+export default {
+  async fetch(r, env, ctx) {
+    if (
+      new URL(r.url).origin !== env.ORIGIN ||
+      (r.headers.get("Origin") &&
+        new URL(r.url).pathname === "/mcp" &&
+        r.headers.get("Origin") !== env.ORIGIN)
+    )
+      return deny();
+    return new OAuthProvider({
+      apiRoute: "/mcp",
+      apiHandler,
+      defaultHandler,
+      authorizeEndpoint: "/authorize",
+      tokenEndpoint: "/token",
+      clientRegistrationEndpoint: "/register",
+      scopesSupported: ["transactions:write", "offline_access"],
+      requiredScopes: ["transactions:write"],
+      resourceMetadata: {
+        resource: env.ORIGIN + "/mcp",
+        authorization_servers: [env.ORIGIN],
+      },
+      refreshTokenIdleTTL: 2592000,
+    }).fetch(r, env, ctx);
+  },
+};
