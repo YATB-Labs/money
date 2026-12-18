@@ -15,10 +15,11 @@ const headers = {
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
 };
-const html = (s) =>
+const html = (s, referrerPolicy = headers["Referrer-Policy"]) =>
   new Response(s, {
     headers: {
       ...headers,
+      "Referrer-Policy": referrerPolicy,
       "Content-Type": "text/html;charset=utf-8",
       "Content-Security-Policy":
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
@@ -63,6 +64,8 @@ const defaultHandler = {
       if (r.method === "GET")
         return html(
           `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Authorize Money</title><main style="font:17px/1.6 system-ui;max-width:480px;margin:10vh auto;padding:24px;overflow-wrap:anywhere"><h1>Allow transaction submissions?</h1>Client ID <bdi>${escape(q.clientId)}</bdi><p>Redirect to <bdi>${escape(q.redirectUri)}</bdi></p><p>Only approve a client and callback you recognize. This allows ongoing submissions of transactions and categories to your review queue until revoked or expired. No ledger reads or bank access.</p><form method=post><button name=action value=yes>Allow</button><button formnovalidate name=action value=no>Deny</button></form></main>`,
+          // Preserve Origin on the consent POST without forwarding OAuth query parameters.
+          "strict-origin",
         );
       if (r.method !== "POST" || r.headers.get("Origin") !== u.origin)
         return deny();
