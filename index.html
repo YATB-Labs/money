@@ -542,12 +542,12 @@
           <li>In your agent’s settings, add a <b>remote MCP server</b>. Name it Money and paste the URL above.</li>
           <li>Choose <b>Streamable HTTP</b> and <b>OAuth</b>. Your client needs dynamic registration and PKCE (S256). Leave client credentials blank.</li>
           <li>Sign in on <b>${esc(location.host)}</b>. Check the client ID and callback URL, then select <b>Allow</b>. Keep your Money password in Money.</li>
-          <li>Return to your agent and look for <code>submit_transactions</code> in its tools. Refresh the connections below to verify authorization.</li>
+          <li>Return to your agent and look for <code>submit_transactions</code>, <code>list_transactions</code>, and <code>update_transactions</code> in its tools. Refresh the connections below to verify authorization.</li>
         </ol>
         <details><summary>Set up a transaction sync</summary>
-          <p>Connect your bank feed and set the schedule in your agent. Money accepts submissions only. Agents cannot read your ledger or connect to your bank through Money.</p>
+          <p>Connect your bank feed and set the schedule in your agent. Agents with <code>transactions:write</code> can submit posted transactions, list stored transactions to reconcile, and update unreviewed items in your review queue. Owner-approved edits stay protected, and agents cannot connect to your bank through Money.</p>
           <p>Ask your agent to submit posted USD transactions in batches of up to 50 with a stable transaction ID, account nickname, date, merchant, signed cents, category and type. Use positive amounts for spending and negative amounts for credits.</p>
-          <p>Repeated IDs are skipped. Check <b>Review</b> for new submissions and possible duplicates before accepting them into your budget.</p>
+          <p>Repeated IDs are skipped and counted in the response. Check <b>Review</b> for new submissions and possible duplicates before accepting them into your budget.</p>
         </details>
       </section>
       <section class="mcp">

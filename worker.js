@@ -57,13 +57,30 @@ const defaultHandler = {
         !q.codeChallenge ||
         q.codeChallengeMethod !== "S256" ||
         q.scope.some(
-          (s) => !["transactions:write", "offline_access"].includes(s),
+          (s) =>
+            !["transactions:read", "transactions:write", "offline_access"].includes(
+              s,
+            ),
         )
       )
         return deny();
+      const requestedScopes = [
+        ...new Set(
+          q.scope.filter((x) =>
+            ["transactions:read", "transactions:write"].includes(x),
+          ),
+        ),
+      ];
+      const grantedScopes = [
+        ...(requestedScopes.length ? requestedScopes : ["transactions:write"]),
+        ...(q.scope.includes("offline_access") ? ["offline_access"] : []),
+      ];
+      const readOnly =
+        grantedScopes.includes("transactions:read") &&
+        !grantedScopes.includes("transactions:write");
       if (r.method === "GET")
         return html(
-          `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Authorize Money</title><main style="font:17px/1.6 system-ui;max-width:480px;margin:10vh auto;padding:24px;overflow-wrap:anywhere"><h1>Allow transaction submissions?</h1>Client ID <bdi>${escape(q.clientId)}</bdi><p>Redirect to <bdi>${escape(q.redirectUri)}</bdi></p><p>Only approve a client and callback you recognize. This allows ongoing submissions of transactions and categories to your review queue until revoked or expired. No ledger reads or bank access.</p><form method=post><button name=action value=yes>Allow</button><button formnovalidate name=action value=no>Deny</button></form></main>`,
+          `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Authorize Money</title><main style="font:17px/1.6 system-ui;max-width:480px;margin:10vh auto;padding:24px;overflow-wrap:anywhere"><h1>${readOnly ? "Allow read-only transaction access?" : "Allow transaction access?"}</h1>Client ID <bdi>${escape(q.clientId)}</bdi><p>Redirect to <bdi>${escape(q.redirectUri)}</bdi></p><p>Only approve a client and callback you recognize. ${readOnly ? "This allows listing stored transactions for reconciliation until revoked or expired. No writes or bank access." : "This allows submitting transactions, listing stored transactions to reconcile, and updating unreviewed items in your review queue until revoked or expired. Owner-approved edits stay protected and there is no bank access."}</p><form method=post><button name=action value=yes>Allow</button><button formnovalidate name=action value=no>Deny</button></form></main>`,
           // Preserve Origin on the consent POST without forwarding OAuth query parameters.
           "strict-origin",
         );
@@ -79,11 +96,8 @@ const defaultHandler = {
         request: q,
         userId: "owner",
         metadata: { callback: q.redirectUri },
-        scope: [
-          "transactions:write",
-          ...q.scope.filter((x) => x === "offline_access"),
-        ],
-        props: { role: "writer" },
+        scope: grantedScopes,
+        props: { role: readOnly ? "reader" : "writer" },
       });
       return new Response(null, {
         status: 303,
@@ -149,7 +163,11 @@ export default {
       authorizeEndpoint: "/authorize",
       tokenEndpoint: "/token",
       clientRegistrationEndpoint: "/register",
-      scopesSupported: ["transactions:write", "offline_access"],
+      scopesSupported: [
+        "transactions:read",
+        "transactions:write",
+        "offline_access",
+      ],
       requiredScopes: ["transactions:write"],
       resourceMetadata: {
         resource: env.ORIGIN + "/mcp",
