@@ -1,6 +1,6 @@
 # Money
 
-A single-owner USD budgeting dashboard with a write-only MCP tool. Better Auth restricts the dashboard to one configured email with password and optional passkeys. Cloudflare D1 holds the ledger, decisions, monthly limits and optional snapshots. Workers KV holds OAuth state. No bank SDK, Plaid credentials, background polling, analytics or external frontend resources are required.
+A single-owner USD budgeting dashboard with a scoped MCP server. Better Auth restricts the dashboard to one configured email with password and optional passkeys. Cloudflare D1 holds the ledger, decisions, monthly limits and optional snapshots. Workers KV holds OAuth state. No bank SDK, Plaid credentials, background polling, analytics or external frontend resources are required.
 
 ## Self-host
 
@@ -12,7 +12,7 @@ A single-owner USD budgeting dashboard with a write-only MCP tool. Better Auth r
 
 ## Connect an agent
 
-Add the printed HTTPS URL with /mcp appended as a remote Streamable HTTP server. Use a client supporting dynamic registration, OAuth authorization code with S256 PKCE and the transactions:write scope. Check the callback and client ID on your own domain before approving access. Agents can submit posted transactions only. The operator controls scheduling and bank access separately through an agent with both integration capabilities. Availability, fees and background permissions depend on that provider. Grant lists and revocation can take time to propagate. Reload to refresh. The idle refresh lifetime is 30 days.
+Add the printed HTTPS URL with /mcp appended as a remote Streamable HTTP server. Use a client supporting dynamic registration, OAuth authorization code with S256 PKCE and the `transactions:write` scope (or `transactions:read` for read-only listing). Check the callback and client ID on your own domain before approving access. `transactions:write` authorizes `submit_transactions`, `list_transactions`, and `update_transactions` (review-queue items only; owner-approved edits stay protected); `transactions:read` authorizes `list_transactions` only. The operator controls scheduling and bank access separately through an agent with both integration capabilities. Availability, fees and background permissions depend on that provider. Grant lists and revocation can take time to propagate. Reload to refresh. The idle refresh lifetime is 30 days.
 
 Suggested agent instruction
 
