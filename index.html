@@ -532,7 +532,7 @@
         }
       },
       parseDollarsToCents = (str) => {
-        const s = String(str ?? "").trim(),
+        const s = String(str ?? "").trim().replace(/\$/g, ""),
           m = /^([+-]?)(?:(\d+)(?:\.(\d{1,2}))?|\.(\d{1,2}))$/.exec(s);
         if (!m) return null;
         const sign = m[1] === "-" ? -1 : 1,
@@ -738,7 +738,9 @@
     async function decide(i, state) {
       const x = rows[i],
         category =
-          state === "ignored" ? cat(x) : prompt("Confirm category", cat(x));
+          state === "ignored" || (tab === "Review" && rowSplits(x).length)
+            ? cat(x)
+            : prompt("Confirm category", cat(x));
       if (category === null) return;
       await api("/review", { id: x.id, category, state });
       x.state = state;

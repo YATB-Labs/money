@@ -308,7 +308,7 @@ function isExcludedRaw(raw) {
 
 export async function listTagSummaries(DB) {
   const { results: rawRows = [] } = await DB.prepare(
-    "SELECT l.id, l.name, l.cents, l.category, l.kind, l.raw, d.state, d.category AS override FROM ledger l LEFT JOIN decisions d ON l.id = d.id WHERE COALESCE(d.state, '') != 'ignored'",
+    "SELECT l.id, l.name, l.cents, l.category, l.kind, l.raw, d.state, d.category AS override FROM ledger l LEFT JOIN decisions d ON l.id = d.id WHERE COALESCE(d.state, '') != 'ignored' AND (EXISTS (SELECT 1 FROM transaction_tags tt WHERE tt.transaction_id = l.id) OR EXISTS (SELECT 1 FROM transaction_splits ts JOIN split_tags st ON st.split_id = ts.id WHERE ts.transaction_id = l.id))",
   ).all();
 
   const eligible = rawRows.filter((row) => !isExcludedRaw(row.raw));
