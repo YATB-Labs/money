@@ -226,19 +226,16 @@ test("inline split editor computes live balance, validates sum, saves, handles A
   assert.match(elements.body.innerHTML, /Parent total: <b>\$100\.01<\/b>/);
   assert.match(elements.body.innerHTML, /Remaining: \$0\.00/);
 
-  // Typing updates balance DOM element directly without full re-render
   const htmlBeforeType = elements.body.innerHTML;
   run('updateSplitField(0, "amount", "70.00")');
   assert.equal(elements.body.innerHTML, htmlBeforeType);
   assert.equal(elements["split-balance"].textContent, "Remaining: -$19.99");
   assert.equal(elements["split-balance"].className, "split-unbalanced");
 
-  // Unbalanced save is rejected client-side without calling fetch
   await run("saveSplits()");
   assert.equal(calls.length, 0);
   assert.match(elements.body.innerHTML, /Split amounts must equal \$100\.01/);
 
-  // Add a 3rd row pre-filled with remaining cents, then configure valid 3-way split
   run("addSplitRow()");
   assert.equal(run("splitDraft.items.length"), 3);
   assert.equal(run("splitDraft.items[2].amount"), "-19.99");
@@ -254,7 +251,6 @@ test("inline split editor computes live balance, validates sum, saves, handles A
     updateSplitField(2, "kind", "internal transfer");
   `);
 
-  // Verify backend 400 error message is surfaced cleanly
   nextResponse = {
     ok: false,
     status: 400,
@@ -264,7 +260,6 @@ test("inline split editor computes live balance, validates sum, saves, handles A
   assert.equal(calls.length, 1);
   assert.match(elements.body.innerHTML, /Split validation failed on server/);
 
-  // Now succeed
   await run("saveSplits()");
   assert.equal(calls.length, 2);
   assert.equal(calls[1].path, "/splits");
@@ -299,7 +294,6 @@ test("inline split editor computes live balance, validates sum, saves, handles A
   assert.match(elements.body.innerHTML, /Produce/);
   assert.match(elements.body.innerHTML, /japan-2026/);
 
-  // Re-open in edit mode and unsplit
   run("openSplitEditor(0)");
   assert.match(elements.body.innerHTML, /Unsplit/);
   await run("unsplitRow()");
@@ -439,32 +433,27 @@ test("multi-tags add, remove, filter Transactions by 1 and 2 tags, and summarize
     render();
   `);
 
-  // Add normalized tags via inline editor, then remove one
   run('toggleTagEditor(0); tagDraft.value = "Japan 2026, Temp Tag";');
   await run("addTags(0)");
   assert.deepEqual(tagCalls[0], { id: "tx-1", tags: ["japan-2026", "temp-tag"] });
   await run('removeTag(0, "temp-tag")');
   assert.deepEqual(tagCalls[1], { id: "tx-1", tags: ["japan-2026"] });
 
-  // Filter by 1 tag across all dates: non-double-counted regular spend = $100 + $50 = $150
   run('toggleTagFilter("japan-2026")');
   assert.match(elements.body.innerHTML, /Tokyo Department Store/);
   assert.match(elements.body.innerHTML, /Airline/);
   assert.doesNotMatch(elements.body.innerHTML, /Coffee Shop/);
   assert.match(elements.body.innerHTML, /Posted regular spend: <b>\$150\.00<\/b>/);
 
-  // Filter by 2 tags (AND filter including split-level tag "hotel"): only tx-1, spend = $60.00
   run('toggleTagFilter("hotel")');
   assert.match(elements.body.innerHTML, /1 transaction/);
   assert.match(elements.body.innerHTML, /Tokyo Department Store/);
   assert.doesNotMatch(elements.body.innerHTML, /Airline/);
   assert.match(elements.body.innerHTML, /Posted regular spend: <b>\$60\.00<\/b>/);
 
-  // Clear tags restores unfiltered list
   run("clearTagFilter()");
   assert.match(elements.body.innerHTML, /Coffee Shop/);
 
-  // Tags tab defaults to All dates and accurately summarizes without double-counting
   run('chooseTab("Tags")');
   const allDatesHtml = elements.body.innerHTML;
   assert.match(allDatesHtml, /japan-2026<\/a><\/b><small>2 transactions · 1 in review<\/small><\/div><b>\$150\.00<\/b>/);
@@ -472,13 +461,11 @@ test("multi-tags add, remove, filter Transactions by 1 and 2 tags, and summarize
   assert.match(allDatesHtml, /flight<\/a><\/b><small>1 transaction<\/small><\/div><b>\$50\.00<\/b>/);
   assert.match(allDatesHtml, /coffee<\/a><\/b><small>1 transaction<\/small><\/div><b>\$30\.00<\/b>/);
 
-  // Switch Tags tab to Selected month (2026-01): Feb flight excluded
   run('$("month").value = "2026-01"; setTagScope("month");');
   const janHtml = elements.body.innerHTML;
   assert.match(janHtml, /japan-2026<\/a><\/b><small>1 transaction · 1 in review<\/small><\/div><b>\$100\.00<\/b>/);
   assert.doesNotMatch(janHtml, />flight<\/a>/);
 
-  // Clicking View transactions from All dates switches to Transactions filtered across all dates
   run('setTagScope("all"); viewTagTransactions("japan-2026");');
   assert.equal(run("tab"), "Transactions");
   assert.equal(elements.month.value, "");

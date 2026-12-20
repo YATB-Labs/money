@@ -2,11 +2,14 @@ import {
   TYPES,
   MAX_BATCH,
   MAX_TAGS,
+  REVIEW_QUEUE_GUARD,
   isPlainObject,
   normalizeTag,
   normalizeTags,
+  parseSplitRequest,
   validateSplitItems,
   hydrateTransactions,
+  reviewQueueTouchStatement,
   replaceTransactionTagsStatements,
   replaceTransactionSplitsStatements,
   listTagSummaries,
@@ -228,7 +231,7 @@ const splitTool = {
 const listTagsTool = {
   name: "list_tags",
   description:
-    "List active tags across non-ignored transactions with distinct transaction counts and total regular spend in cents (using split amounts without double-counting).",
+    "List active tags across non-ignored transactions with distinct transaction counts and total posted regular spend in cents (using split amounts without double-counting).",
   annotations: {
     readOnlyHint: true,
     destructiveHint: false,
@@ -261,6 +264,19 @@ const isValidDate = (s) =>
   /^\d{4}-\d\d-\d\d$/.test(s) &&
   Number.isFinite(Date.parse(s)) &&
   new Date(s).toISOString().startsWith(s);
+
+const toAgentId = (id) => (id.startsWith("a:") ? id : "a:" + id);
+const stripAgentPrefix = (id) => (id.startsWith("a:") ? id.slice(2) : id);
+const expandTransactionIds = (ids) => [
+  ...new Set(ids.flatMap((id) => (id.startsWith("a:") ? [id] : ["a:" + id, id]))),
+];
+const formatMcpSplit = (s) => ({
+  amount_cents: s.cents,
+  category: s.category,
+  type: s.kind,
+  name: s.name,
+  tags: s.tags,
+});
 
 export function valid(x) {
   if (!isPlainObject(x)) return false;
@@ -346,12 +362,25 @@ async function handleSubmit(a, DB, clientId, reply) {
   )
     return reply(undefined, { code: -32602, message: "Invalid transactions" });
 
-  const results = await DB.batch(
-    rows.map((x) =>
+  const stmts = [];
+  const ledgerResultIdx = [];
+  for (const x of rows) {
+    const txId = "a:" + x.transaction_id;
+    const normTags = x.tags?.length ? normalizeTags(x.tags).tags : [];
+    const tagsJson = normTags.length ? JSON.stringify(normTags) : null;
+    if (tagsJson) {
+      stmts.push(
+        DB.prepare(
+          "INSERT OR IGNORE INTO tags(slug) SELECT value FROM json_each(?) WHERE NOT EXISTS (SELECT 1 FROM ledger WHERE id = ?)",
+        ).bind(tagsJson, txId),
+      );
+    }
+    ledgerResultIdx.push(stmts.length);
+    stmts.push(
       DB.prepare(
         "INSERT INTO ledger(id,day,name,cents,account,category,kind,status,source,raw) VALUES(?,?,?,?,?,?,?,'posted',?,?) ON CONFLICT(id) DO NOTHING",
       ).bind(
-        "a:" + x.transaction_id,
+        txId,
         x.date,
         x.name,
         x.amount_cents,
@@ -361,31 +390,23 @@ async function handleSubmit(a, DB, clientId, reply) {
         "agent:" + clientId,
         JSON.stringify(x),
       ),
-    ),
-  );
-
-  let inserted = 0;
-  const duplicate_ids = [];
-  const tagStmts = [];
-  for (let i = 0; i < rows.length; i++) {
-    if (changeCount(results[i]) > 0) {
-      inserted++;
-      if (rows[i].tags?.length) {
-        const txId = "a:" + rows[i].transaction_id;
-        for (const tag of normalizeTags(rows[i].tags).tags) {
-          tagStmts.push(
-            DB.prepare("INSERT OR IGNORE INTO tags(slug) VALUES(?)").bind(tag),
-            DB.prepare(
-              "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_slug) VALUES(?, ?)",
-            ).bind(txId, tag),
-          );
-        }
-      }
-    } else {
-      duplicate_ids.push(rows[i].transaction_id);
+    );
+    if (tagsJson) {
+      stmts.push(
+        DB.prepare(
+          "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_slug) SELECT ?, value FROM json_each(?) WHERE changes() > 0",
+        ).bind(txId, tagsJson),
+      );
     }
   }
-  if (tagStmts.length) await DB.batch(tagStmts);
+
+  const results = await DB.batch(stmts);
+  let inserted = 0;
+  const duplicate_ids = [];
+  for (let i = 0; i < rows.length; i++) {
+    if (changeCount(results[ledgerResultIdx[i]]) > 0) inserted++;
+    else duplicate_ids.push(rows[i].transaction_id);
+  }
 
   const structured = {
     submitted: rows.length,
@@ -472,7 +493,7 @@ async function handleList(rawArgs, DB, reply) {
     params.push(a.account);
   }
   if (a.status === "pending_review") {
-    where.push("l.source != 'copilot' AND d.state IS NULL");
+    where.push(REVIEW_QUEUE_GUARD);
   } else if (a.status === "accepted") {
     where.push(
       "(d.state = 'accepted' OR (l.source = 'copilot' AND d.state IS NULL))",
@@ -490,15 +511,8 @@ async function handleList(rawArgs, DB, reply) {
     params.push(slug, slug);
   }
   if (a.transaction_ids) {
-    const expandedIds = [
-      ...new Set(
-        a.transaction_ids.flatMap((id) =>
-          id.startsWith("a:") ? [id] : ["a:" + id, id],
-        ),
-      ),
-    ];
     where.push("l.id IN (SELECT value FROM json_each(?))");
-    params.push(JSON.stringify(expandedIds));
+    params.push(JSON.stringify(expandTransactionIds(a.transaction_ids)));
   }
   if (cursor) {
     where.push("(l.day < ? OR (l.day = ? AND l.rowid < ?))");
@@ -523,7 +537,7 @@ async function handleList(rawArgs, DB, reply) {
     : null;
   const hydrated = await hydrateTransactions(DB, page);
   const transactions = hydrated.map((row) => ({
-    transaction_id: row.id.startsWith("a:") ? row.id.slice(2) : row.id,
+    transaction_id: stripAgentPrefix(row.id),
     date: row.day,
     name: row.name,
     amount_cents: row.cents,
@@ -535,13 +549,7 @@ async function handleList(rawArgs, DB, reply) {
       row.state ?? (row.source === "copilot" ? "accepted" : "pending_review"),
     source: row.source === "copilot" ? "copilot" : "agent",
     tags: row.tags,
-    splits: row.splits.map((s) => ({
-      amount_cents: s.cents,
-      category: s.category,
-      type: s.kind,
-      name: s.name,
-      tags: s.tags,
-    })),
+    splits: row.splits.map(formatMcpSplit),
   }));
   const structured = {
     transactions,
@@ -565,20 +573,10 @@ async function handleUpdate(a, DB, reply) {
   )
     return reply(undefined, { code: -32602, message: "Invalid updates" });
 
-  const targetIds = updates.map((u) =>
-    u.transaction_id.startsWith("a:")
-      ? u.transaction_id
-      : "a:" + u.transaction_id,
+  const targetIds = updates.map((u) => toAgentId(u.transaction_id));
+  const candidateIds = expandTransactionIds(
+    updates.map((u) => u.transaction_id),
   );
-  const candidateIds = [
-    ...new Set(
-      updates.flatMap((u) =>
-        u.transaction_id.startsWith("a:")
-          ? [u.transaction_id]
-          : ["a:" + u.transaction_id, u.transaction_id],
-      ),
-    ),
-  ];
 
   const stmts = [];
   const updateResultIdx = [];
@@ -587,7 +585,7 @@ async function handleUpdate(a, DB, reply) {
     updateResultIdx.push(stmts.length);
     stmts.push(
       DB.prepare(
-        "UPDATE ledger SET category=COALESCE(?,category), kind=COALESCE(?,kind), name=COALESCE(?,name) WHERE id=? AND source!='copilot' AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.id=ledger.id)",
+        `UPDATE ledger SET category=COALESCE(?,category), kind=COALESCE(?,kind), name=COALESCE(?,name) WHERE id=? AND EXISTS (SELECT 1 FROM ledger l WHERE l.id = ledger.id AND ${REVIEW_QUEUE_GUARD})`,
       ).bind(
         u.category ?? null,
         u.type ?? null,
@@ -611,7 +609,6 @@ async function handleUpdate(a, DB, reply) {
   );
 
   const results = await DB.batch(stmts);
-
   const existingIds = new Set(
     (results.at(-1)?.results || []).map((row) => row.id),
   );
@@ -640,43 +637,12 @@ async function handleUpdate(a, DB, reply) {
 }
 
 async function handleSplit(a, DB, reply) {
-  if (!isPlainObject(a) || Object.keys(a).some((k) => !SPLIT_KEYS.has(k)))
-    return reply(undefined, {
-      code: -32602,
-      message: "Invalid split_transaction parameters",
-    });
+  const req = parseSplitRequest(a, { allowedKeys: SPLIT_KEYS });
+  if (!req.ok) return reply(undefined, { code: -32602, message: req.error });
   if (!isNonEmptyString(a.transaction_id))
     return reply(undefined, { code: -32602, message: "Invalid transaction_id" });
-  if (a.unsplit !== undefined && typeof a.unsplit !== "boolean")
-    return reply(undefined, {
-      code: -32602,
-      message: "unsplit must be a boolean",
-    });
-  if (a.unsplit === true) {
-    if (
-      a.splits !== undefined &&
-      (!Array.isArray(a.splits) || a.splits.length > 0)
-    )
-      return reply(undefined, {
-        code: -32602,
-        message: "Cannot pass non-empty splits when unsplit is true",
-      });
-  } else {
-    if (a.splits === undefined)
-      return reply(undefined, {
-        code: -32602,
-        message: "Either splits or unsplit: true is required",
-      });
-    if (!Array.isArray(a.splits))
-      return reply(undefined, {
-        code: -32602,
-        message: "splits must be an array",
-      });
-  }
 
-  const prefixedId = a.transaction_id.startsWith("a:")
-    ? a.transaction_id
-    : "a:" + a.transaction_id;
+  const prefixedId = toAgentId(a.transaction_id);
   const parent = await DB.prepare(
     "SELECT l.id, l.cents, l.kind, l.source, d.state FROM ledger l LEFT JOIN decisions d ON l.id = d.id WHERE l.id = ? OR l.id = ? ORDER BY CASE WHEN l.id = ? THEN 0 ELSE 1 END LIMIT 1",
   )
@@ -694,11 +660,9 @@ async function handleSplit(a, DB, reply) {
       message: "Cannot split a reviewed or imported transaction via MCP",
     });
 
-  const isUnsplit =
-    a.unsplit === true || (Array.isArray(a.splits) && a.splits.length === 0);
   let normalizedSplits = [];
-  if (!isUnsplit) {
-    const checked = validateSplitItems(a.splits, parent.cents, parent.kind, {
+  if (!req.unsplit) {
+    const checked = validateSplitItems(req.splits, parent.cents, parent.kind, {
       amountKey: "amount_cents",
       kindKey: "type",
     });
@@ -708,9 +672,7 @@ async function handleSplit(a, DB, reply) {
   }
 
   const batchResults = await DB.batch([
-    DB.prepare(
-      "UPDATE ledger SET name = name WHERE id = ? AND source != 'copilot' AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.id = ledger.id)",
-    ).bind(parent.id),
+    reviewQueueTouchStatement(DB, parent.id),
     ...replaceTransactionSplitsStatements(DB, parent.id, normalizedSplits, {
       guardReviewQueue: true,
     }),
@@ -722,24 +684,16 @@ async function handleSplit(a, DB, reply) {
       message: "Cannot split a reviewed or imported transaction via MCP",
     });
 
-  const displayId = parent.id.startsWith("a:")
-    ? parent.id.slice(2)
-    : parent.id;
-  const mcpSplits = normalizedSplits.map((s) => ({
-    amount_cents: s.cents,
-    category: s.category,
-    type: s.kind,
-    name: s.name,
-    tags: s.tags,
-  }));
+  const displayId = stripAgentPrefix(parent.id);
+  const mcpSplits = normalizedSplits.map(formatMcpSplit);
   const structured = {
     transaction_id: displayId,
-    unsplit: isUnsplit,
+    unsplit: req.unsplit,
     split_count: mcpSplits.length,
     amount_cents: parent.cents,
     splits: mcpSplits,
   };
-  const summary = isUnsplit
+  const summary = req.unsplit
     ? `Unsplit transaction ${displayId} (${parent.cents} cents).`
     : `Split transaction ${displayId} (${parent.cents} cents) into ${plural(mcpSplits.length, "item")}.`;
   return reply(toolResult(summary, structured));

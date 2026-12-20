@@ -315,12 +315,12 @@
       color: #16856b;
       font-weight: 600;
     }
-    .split-unbalanced,
-    .inline-error {
+    .split-unbalanced {
       color: #953e23;
       font-weight: 600;
     }
     .inline-error {
+      color: #953e23;
       font-size: 13px;
       font-weight: 500;
       margin-top: 8px;
@@ -474,6 +474,7 @@
       tagScope = "all",
       splitDraft = null,
       tagDraft = null;
+    const tagBusy = new Set();
     const money = (c) =>
         (c / 100).toLocaleString("en-US", {
           style: "currency",
@@ -491,23 +492,34 @@
         return s.length >= 1 && s.length <= 64 ? s : "";
       },
       uniqueSorted = (list) => [...new Set(list.filter(Boolean))].sort(),
-      parseTagInput = (raw) =>
-        uniqueSorted(String(raw ?? "").split(",").map(normalizeTag)),
-      rowTags = (x) => (Array.isArray(x.tags) ? x.tags : []),
+      parseTagInput = (raw) => {
+        const parts = String(raw ?? "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const out = [];
+        for (const p of parts) {
+          const slug = normalizeTag(p);
+          if (!slug) return { ok: false, error: "Invalid tag: " + p };
+          out.push(slug);
+        }
+        const tags = uniqueSorted(out);
+        if (tags.length > 20)
+          return { ok: false, error: "At most 20 tags allowed." };
+        return { ok: true, tags };
+      },
+      tagsOf = (x) => (Array.isArray(x?.tags) ? x.tags : []),
       rowSplits = (x) => (Array.isArray(x.splits) ? x.splits : []),
       effectiveEntries = (x) => {
         const splits = rowSplits(x),
-          baseTags = rowTags(x);
+          baseTags = tagsOf(x);
         return splits.length
           ? splits.map((s) => ({
               cents: s.cents,
               category: s.category,
               kind: s.kind,
               name: s.name || x.name,
-              tags: uniqueSorted([
-                ...baseTags,
-                ...(Array.isArray(s.tags) ? s.tags : []),
-              ]),
+              tags: uniqueSorted([...baseTags, ...tagsOf(s)]),
             }))
           : [
               {
@@ -521,8 +533,8 @@
       },
       allRowTags = (x) =>
         uniqueSorted([
-          ...rowTags(x),
-          ...rowSplits(x).flatMap((s) => (Array.isArray(s.tags) ? s.tags : [])),
+          ...tagsOf(x),
+          ...rowSplits(x).flatMap(tagsOf),
         ]),
       isExcluded = (x) => {
         try {
@@ -738,7 +750,7 @@
     async function decide(i, state) {
       const x = rows[i],
         category =
-          state === "ignored" || (tab === "Review" && rowSplits(x).length)
+          state === "ignored" || (waiting(x) && rowSplits(x).length)
             ? cat(x)
             : prompt("Confirm category", cat(x));
       if (category === null) return;
@@ -785,7 +797,7 @@
             category: s.category || "",
             kind: s.kind || "regular",
             name: s.name || "",
-            tags: (Array.isArray(s.tags) ? s.tags : []).join(", "),
+            tags: tagsOf(s).join(", "),
           }))
         : (() => {
             const first = Math.round(row.cents / 2),
@@ -844,16 +856,11 @@
     async function saveSplits() {
       if (!splitDraft || splitDraft.saving) return;
       const row = splitDraft.row;
-      if (splitDraft.items.length < 2) {
-        splitDraft.error = "Add at least 2 split items.";
-        render();
-        return;
-      }
       const parsed = [];
       for (const item of splitDraft.items) {
         const cents = parseDollarsToCents(item.amount),
           category = String(item.category ?? "").trim(),
-          kind = KINDS.includes(item.kind) ? item.kind : "";
+          tagCheck = parseTagInput(item.tags);
         if (cents === null) {
           splitDraft.error = "Every split needs a valid USD amount.";
           render();
@@ -864,17 +871,17 @@
           render();
           return;
         }
-        if (!kind) {
-          splitDraft.error = "Choose a valid type for every split.";
+        if (!tagCheck.ok) {
+          splitDraft.error = tagCheck.error;
           render();
           return;
         }
         parsed.push({
           cents,
           category,
-          kind,
+          kind: item.kind,
           name: String(item.name ?? "").trim(),
-          tags: parseTagInput(item.tags),
+          tags: tagCheck.tags,
         });
       }
       const total = parsed.reduce((acc, s) => acc + s.cents, 0);
@@ -893,7 +900,7 @@
       render();
       try {
         const res = await api("/splits", { id: row.id, splits: parsed });
-        row.splits = Array.isArray(res.splits) ? res.splits : parsed;
+        row.splits = res.splits;
         splitDraft = null;
       } catch (e) {
         splitDraft.saving = false;
@@ -927,43 +934,56 @@
       render();
       if (tagDraft) $("tag-input")?.focus?.();
     }
-    async function addTags(i, rawOverride) {
+    async function addTags(i) {
       const row = rows[i];
-      if (!row) return;
-      const raw =
-          rawOverride ??
-          (tagDraft && tagDraft.row === row ? tagDraft.value : "") ??
-          "",
-        added = parseTagInput(raw);
-      if (!added.length) {
+      if (!row || tagBusy.has(row.id)) return;
+      const raw = tagDraft && tagDraft.row === row ? tagDraft.value : "",
+        checked = parseTagInput(raw);
+      if (!checked.ok || !checked.tags.length) {
         if (tagDraft && tagDraft.row === row) {
-          tagDraft.error = "Enter a tag using letters or numbers.";
+          tagDraft.error = checked.ok
+            ? "Enter a tag using letters or numbers."
+            : checked.error;
           render();
         }
         return;
       }
-      const merged = uniqueSorted([...rowTags(row), ...added]);
+      const merged = uniqueSorted([...tagsOf(row), ...checked.tags]);
+      if (merged.length > 20) {
+        if (tagDraft && tagDraft.row === row) {
+          tagDraft.error = "At most 20 tags allowed.";
+          render();
+        }
+        return;
+      }
+      tagBusy.add(row.id);
       try {
         const res = await api("/tags", { id: row.id, tags: merged });
-        row.tags = Array.isArray(res.tags) ? res.tags : merged;
+        row.tags = res.tags;
         tagDraft = null;
       } catch (e) {
         if (tagDraft && tagDraft.row === row) tagDraft.error = e.message;
         else $("error").textContent = e.message;
+      } finally {
+        tagBusy.delete(row.id);
       }
       render();
     }
     async function removeTag(i, tag) {
       const row = rows[i];
-      if (!row) return;
-      const next = rowTags(row).filter((t) => t !== tag);
+      if (!row || tagBusy.has(row.id)) return;
+      const next = tagsOf(row).filter((t) => t !== tag);
+      tagBusy.add(row.id);
+      render();
       try {
         const res = await api("/tags", { id: row.id, tags: next });
-        row.tags = Array.isArray(res.tags) ? res.tags : next;
-        render();
+        row.tags = res.tags;
       } catch (e) {
         $("error").textContent = e.message;
+      } finally {
+        tagBusy.delete(row.id);
       }
+      render();
     }
     function toggleTagFilter(tag) {
       selectedTags = selectedTags.includes(tag)
@@ -1137,7 +1157,8 @@
     }
     function renderTxRow(x, i, review) {
       const splits = rowSplits(x),
-        tags = rowTags(x),
+        tags = tagsOf(x),
+        tagsLocked = tagBusy.has(x.id),
         possible =
           review &&
           rows.some(
@@ -1152,17 +1173,17 @@
       let html = `<div class="tx"><div class="tx-main"><div class="tx-info"><b>${esc(x.name)}</b>${splits.length ? `<span class="pill split-pill">Split (${splits.length})</span>` : ""}<small>${esc(x.day + " · " + x.account + " · " + x.status)}</small>${esc(cat(x))}${possible ? " · Possible duplicate" : ""}<div class="pills">${tags
         .map(
           (t) =>
-            `<span class="pill">${esc(t)}<button type="button" class="pill-x" aria-label="Remove tag ${esc(t)}" data-row="${i}" data-tag="${esc(t)}" onclick="removeTag(+this.dataset.row,this.dataset.tag)">×</button></span>`,
+            `<span class="pill">${esc(t)}<button type="button" class="pill-x" ${tagsLocked ? "disabled" : ""} aria-label="Remove tag ${esc(t)}" data-row="${i}" data-tag="${esc(t)}" onclick="removeTag(+this.dataset.row,this.dataset.tag)">×</button></span>`,
         )
         .join("")}${
         editingTags
-          ? `<span class="tag-editor"><input id="tag-input" list="tag-options" placeholder="Tag name (comma-separated)" value="${esc(tagDraft.value)}" oninput="tagDraft.value=this.value" onkeydown="if(event.key==='Enter'){event.preventDefault();addTags(${i})}" /><button type="button" class="btn-sm active" onclick="addTags(${i})">Add</button><button type="button" class="btn-sm" onclick="tagDraft=null;render()">Cancel</button>${tagDraft.error ? `<span class="inline-error">${esc(tagDraft.error)}</span>` : ""}</span>`
-          : `<button type="button" class="btn-sm" onclick="toggleTagEditor(${i})">+ Tag</button>`
+          ? `<span class="tag-editor"><input id="tag-input" list="tag-options" placeholder="Tag name (comma-separated)" value="${esc(tagDraft.value)}" oninput="tagDraft.value=this.value" onkeydown="if(event.key==='Enter'){event.preventDefault();addTags(${i})}" /><button type="button" class="btn-sm active" ${tagsLocked ? "disabled" : ""} onclick="addTags(${i})">Add</button><button type="button" class="btn-sm" onclick="tagDraft=null;render()">Cancel</button>${tagDraft.error ? `<span class="inline-error">${esc(tagDraft.error)}</span>` : ""}</span>`
+          : `<button type="button" class="btn-sm" ${tagsLocked ? "disabled" : ""} onclick="toggleTagEditor(${i})">+ Tag</button>`
       }</div></div><div class="tx-actions"><b>${money(x.cents)}</b><button type="button" class="btn-sm" onclick="openSplitEditor(${i})">${splits.length ? "Edit splits" : "Split"}</button><button type="button" class="btn-sm" onclick="decide(${i},'accepted')">${review ? "Accept" : "Edit category"}</button>${review ? `<button type="button" class="btn-sm" onclick="decide(${i},'ignored')">Ignore</button>` : ""}</div></div>`;
       if (splits.length) {
         html += `<div class="split-list">${splits
           .map((s) => {
-            const stags = Array.isArray(s.tags) ? s.tags : [];
+            const stags = tagsOf(s);
             return `<div class="split-item"><div><b>${esc(s.category || "Uncategorized")}</b>${s.name ? " · " + esc(s.name) : ""}${s.kind && s.kind !== "regular" ? ` <span class="pill kind-pill">${esc(s.kind)}</span>` : ""}${stags.map((t) => ` <span class="pill">${esc(t)}</span>`).join("")}</div><b>${money(s.cents)}</b></div>`;
           })
           .join("")}</div>`;

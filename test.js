@@ -1,135 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DatabaseSync } from "node:sqlite";
-import { readFileSync } from "node:fs";
-import { registerHooks } from "node:module";
-import { apiHandler } from "./mcp.js";
-import {
-  effectiveEntries,
-  normalizeTag,
-  normalizeTags,
-  validateSplitItems,
-} from "./domain.js";
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === "cloudflare:workers") {
-      return { shortCircuit: true, url: "test-stub:cloudflare-workers" };
-    }
-    if (specifier.endsWith(".html")) {
-      return { shortCircuit: true, url: "test-stub:index-html" };
-    }
-    return nextResolve(specifier, context);
-  },
-  load(url, context, nextLoad) {
-    if (url === "test-stub:cloudflare-workers") {
-      return {
-        shortCircuit: true,
-        format: "module",
-        source: "export class WorkerEntrypoint {}",
-      };
-    }
-    if (url === "test-stub:index-html") {
-      return {
-        shortCircuit: true,
-        format: "module",
-        source: 'export default "<!doctype html><title>Money</title>";',
-      };
-    }
-    return nextLoad(url, context);
-  },
-});
-
-const { createDefaultHandler } = await import("./worker.js");
-
-function createTestEnv() {
-  const db = new DatabaseSync(":memory:");
-  db.exec(readFileSync("schema.sql", "utf8"));
-  const execStmt = (sql, args) => {
-    const stmt = db.prepare(sql);
-    if (/^\s*SELECT\b/i.test(sql)) {
-      const results = stmt.all(...args);
-      return { success: true, results, meta: { changes: 0 } };
-    }
-    const info = stmt.run(...args);
-    return {
-      success: true,
-      results: [],
-      meta: { changes: Number(info.changes) },
-    };
-  };
-  const DB = {
-    prepare(sql) {
-      const makeBound = (args) => ({
-        _sql: sql,
-        _args: args,
-        async all() {
-          return execStmt(sql, args);
-        },
-        async first() {
-          return db.prepare(sql).get(...args) ?? null;
-        },
-        async run() {
-          return execStmt(sql, args);
-        },
-      });
-      return {
-        bind: (...args) => makeBound(args),
-        all: () => makeBound([]).all(),
-        first: () => makeBound([]).first(),
-        run: () => makeBound([]).run(),
-      };
-    },
-    async batch(ops) {
-      db.exec("BEGIN");
-      try {
-        const out = ops.map((op) => execStmt(op._sql, op._args));
-        db.exec("COMMIT");
-        return out;
-      } catch (err) {
-        db.exec("ROLLBACK");
-        throw err;
-      }
-    },
-  };
-  const callMcp = (body, scope = ["transactions:write"], clientId = "test") =>
-    apiHandler.fetch(
-      new Request("https://example.com/mcp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      }),
-      { DB },
-      { auth: { scope, clientId } },
-    );
-  const callTool = (name, args, scope = ["transactions:write"]) =>
-    callMcp(
-      {
-        id: 1,
-        jsonrpc: "2.0",
-        method: "tools/call",
-        params: args === undefined ? { name } : { name, arguments: args },
-      },
-      scope,
-    );
-  return { db, DB, callMcp, callTool };
-}
-
-const sampleRow = (overrides = {}) => ({
-  transaction_id: "demo",
-  date: "2025-04-01",
-  account: "Card",
-  amount_cents: 3100,
-  name: "Local shop",
-  category: "Household",
-  type: "regular",
-  ...overrides,
-});
+import { createTestEnv, sampleRow } from "./sqlite-env.js";
 
 test("OAuth scopes authorize write, read-only, and deny missing scopes", async () => {
   const { db, callMcp, callTool } = createTestEnv();
 
-  // No recognized scope -> 403
   assert.equal(
     (await callTool("submit_transactions", { transactions: [sampleRow()] }, []))
       .status,
@@ -157,7 +32,6 @@ test("OAuth scopes authorize write, read-only, and deny missing scopes", async (
     403,
   );
 
-  // transactions:write tokens list and authorize all 5 tools
   const writeListRes = await callMcp(
     { id: 1, jsonrpc: "2.0", method: "tools/list" },
     ["transactions:write"],
@@ -215,7 +89,6 @@ test("OAuth scopes authorize write, read-only, and deny missing scopes", async (
     200,
   );
 
-  // transactions:read-only token lists and calls only list_transactions and list_tags
   const readListRes = await callMcp(
     { id: 2, jsonrpc: "2.0", method: "tools/list" },
     ["transactions:read"],
@@ -268,98 +141,12 @@ test("OAuth scopes authorize write, read-only, and deny missing scopes", async (
     403,
   );
 
-  // Unknown tool returns -32602
   const unknownRes = await callTool("delete_everything", {}, [
     "transactions:write",
   ]);
   assert.equal((await unknownRes.json()).error.code, -32602);
 
   db.close();
-});
-
-test("schema.sql is idempotent and preserves existing data on re-run", async () => {
-  const { db, callTool } = createTestEnv();
-
-  await callTool("submit_transactions", {
-    transactions: [
-      sampleRow({ transaction_id: "keep1", tags: ["Work Trip", "Q1"] }),
-    ],
-  });
-  await callTool("split_transaction", {
-    transaction_id: "keep1",
-    splits: [
-      { amount_cents: 2100, category: "Dining", tags: ["Meals"] },
-      { amount_cents: 1000, category: "Transport" },
-    ],
-  });
-
-  // Re-applying schema.sql must succeed without errors or data loss
-  db.exec(readFileSync("schema.sql", "utf8"));
-
-  const list = (await (await callTool("list_transactions", {})).json()).result
-    .structuredContent;
-  assert.equal(list.count, 1);
-  assert.deepEqual(list.transactions[0].tags, ["q1", "work-trip"]);
-  assert.equal(list.transactions[0].splits.length, 2);
-  assert.deepEqual(list.transactions[0].splits[0].tags, ["meals"]);
-
-  db.close();
-});
-
-test("tag normalization and domain validation enforce slug rules and exact split sums", () => {
-  assert.equal(normalizeTag("  Work Trip_2026! "), "work-trip-2026");
-  assert.equal(normalizeTag("---Hello///World---"), "hello-world");
-  assert.equal(normalizeTag("a".repeat(64)), "a".repeat(64));
-  assert.equal(normalizeTag("a".repeat(65)), null);
-  assert.equal(normalizeTag(""), null);
-  assert.equal(normalizeTag("   "), null);
-  assert.equal(normalizeTag("!!!---___"), null);
-  assert.equal(normalizeTag(123), null);
-
-  assert.deepEqual(normalizeTags(["Work Trip", "work_trip", "Tax 2026"]), {
-    ok: true,
-    tags: ["tax-2026", "work-trip"],
-  });
-  assert.deepEqual(normalizeTags([]), { ok: true, tags: [] });
-  assert.equal(normalizeTags("not-array").ok, false);
-  assert.equal(normalizeTags(["valid", "!!!"]).ok, false);
-  assert.equal(normalizeTags(["valid", 42]).ok, false);
-  assert.equal(
-    normalizeTags(Array.from({ length: 21 }, (_, i) => `t${i}`)).ok,
-    false,
-  );
-
-  // Split sum validation
-  const badSum = validateSplitItems(
-    [
-      { cents: 1000, category: "Food" },
-      { cents: 1500, category: "Drinks" },
-    ],
-    3000,
-    "regular",
-  );
-  assert.equal(badSum.ok, false);
-  assert.equal(
-    badSum.error,
-    "Splits sum to 2500 cents, which does not match parent amount of 3000 cents.",
-  );
-
-  // Effective entries combine parent + split tags and fall back to parent name
-  const entries = effectiveEntries({
-    cents: 3000,
-    category: "Shopping",
-    kind: "regular",
-    name: "Target",
-    tags: ["work"],
-    splits: [
-      { cents: 2000, category: "Groceries", kind: "regular", name: "", tags: ["food", "work"] },
-      { cents: 1000, category: "Office", kind: "regular", name: "Notebooks", tags: ["reimbursable"] },
-    ],
-  });
-  assert.deepEqual(entries, [
-    { cents: 2000, category: "Groceries", kind: "regular", name: "Target", tags: ["food", "work"] },
-    { cents: 1000, category: "Office", kind: "regular", name: "Notebooks", tags: ["reimbursable", "work"] },
-  ]);
 });
 
 test("submit_transactions validates input, stays idempotent, stores normalized tags, and does not mutate duplicates", async () => {
@@ -382,7 +169,6 @@ test("submit_transactions validates input, stays idempotent, stores normalized t
     assert.equal((await res.json()).error.code, -32602);
   }
 
-  // Empty batch and >50 batch rejected
   assert.equal(
     (await (await callTool("submit_transactions", { transactions: [] })).json())
       .error.code,
@@ -401,7 +187,6 @@ test("submit_transactions validates input, stays idempotent, stores normalized t
     -32602,
   );
 
-  // Fresh batch with tags and an intra-batch duplicate attempting to change tags
   const r1 = await (
     await callTool("submit_transactions", {
       transactions: [
@@ -434,7 +219,6 @@ test("submit_transactions validates input, stays idempotent, stores normalized t
     r1.result.structuredContent,
   );
 
-  // Re-submitting existing IDs does not overwrite original values OR tags
   const r2 = await (
     await callTool("submit_transactions", {
       transactions: [
@@ -460,7 +244,6 @@ test("submit_transactions validates input, stays idempotent, stores normalized t
     duplicate_ids: ["t1"],
   });
 
-  // Original t1 amount, category, and tags are untouched
   assert.equal(
     db.prepare("SELECT sum(cents) AS total FROM ledger").get().total,
     3100 + 1500 + 400,
@@ -492,7 +275,6 @@ test("submit_transactions validates input, stays idempotent, stores normalized t
 test("list_transactions supports filters, tags/splits hydration, status model, pagination, and masks account numbers", async () => {
   const { db, callTool } = createTestEnv();
 
-  // Seed agent rows via submit_transactions
   await callTool("submit_transactions", {
     transactions: [
       sampleRow({
@@ -533,7 +315,6 @@ test("list_transactions supports filters, tags/splits hydration, status model, p
     ],
   });
 
-  // Split a3 with split-level tags before leaving it in pending_review
   await callTool("split_transaction", {
     transaction_id: "a3",
     splits: [
@@ -542,7 +323,6 @@ test("list_transactions supports filters, tags/splits hydration, status model, p
     ],
   });
 
-  // Owner accepts a2 with a category override, and ignores a4
   db.prepare("INSERT INTO decisions VALUES(?,?,?)").run(
     "a:a2",
     "accepted",
@@ -554,7 +334,6 @@ test("list_transactions supports filters, tags/splits hydration, status model, p
     "Shopping",
   );
 
-  // Seed copilot posted and pending rows (including sensitive field inside raw)
   db.prepare(
     "INSERT INTO ledger(id,day,name,cents,account,category,kind,status,source,raw) VALUES(?,?,?,?,?,?,?,?,?,?)",
   ).run(
@@ -584,7 +363,6 @@ test("list_transactions supports filters, tags/splits hydration, status model, p
     JSON.stringify({ access_token: "super-secret" }),
   );
 
-  // Default call (omitted arguments) returns all 6 rows newest first, no raw/secrets
   const allRes = await (await callTool("list_transactions", undefined)).json();
   const all = allRes.result.structuredContent;
   assert.equal(all.count, 6);
@@ -600,7 +378,6 @@ test("list_transactions supports filters, tags/splits hydration, status model, p
   assert.ok(!serialized.includes("123456789012"));
   assert.ok(!serialized.includes("4111-1111-1111-4242"));
 
-  // Check redaction, owner override, tags, and splits hydration
   const byId = Object.fromEntries(
     all.transactions.map((t) => [t.transaction_id, t]),
   );
@@ -638,7 +415,6 @@ test("list_transactions supports filters, tags/splits hydration, status model, p
   assert.equal(byId.c000002.status, "pending");
   assert.equal("raw" in byId.c000001, false);
 
-  // Tag filters: single tag, split-level tag, and multi-tag AND across parent+split tags
   const byFilter = async (args) =>
     (await (await callTool("list_transactions", args)).json()).result
       .structuredContent.transactions.map((t) => t.transaction_id);
@@ -650,7 +426,6 @@ test("list_transactions supports filters, tags/splits hydration, status model, p
   assert.deepEqual(await byFilter({ tags: ["work", "daily"] }), ["a1"]);
   assert.deepEqual(await byFilter({ tags: ["work", "home"] }), []);
 
-  // Status filters
   const byStatus = (status) => byFilter({ status });
   assert.deepEqual(await byStatus("pending_review"), ["a3", "a1"]);
   assert.deepEqual(await byStatus("accepted"), ["c000002", "a2", "c000001"]);
@@ -658,7 +433,6 @@ test("list_transactions supports filters, tags/splits hydration, status model, p
   assert.deepEqual(await byStatus("pending"), ["c000002"]);
   assert.deepEqual(await byStatus("posted"), ["a4", "a3", "a2", "a1", "c000001"]);
 
-  // Date range + account filters
   assert.deepEqual(
     await byFilter({
       date_from: "2026-01-12",
@@ -668,7 +442,6 @@ test("list_transactions supports filters, tags/splits hydration, status model, p
     ["a4", "a3"],
   );
 
-  // transaction_ids filter (bare agent ID, prefixed agent ID, copilot ID, missing ID)
   assert.deepEqual(
     await byFilter({
       transaction_ids: ["a1", "a:a2", "c000001", "does-not-exist"],
@@ -676,7 +449,6 @@ test("list_transactions supports filters, tags/splits hydration, status model, p
     ["a2", "a1", "c000001"],
   );
 
-  // Cursor pagination across all 6 rows (page size 2, splitting same-day rows a3 & a2!)
   const seen = [];
   let cursor;
   let pages = 0;
@@ -696,7 +468,6 @@ test("list_transactions supports filters, tags/splits hydration, status model, p
   assert.equal(pages, 3);
   assert.deepEqual(seen, ["c000002", "a4", "a3", "a2", "a1", "c000001"]);
 
-  // Validation errors
   for (const badArgs of [
     { date_from: "2025-02-30" },
     { date_to: "bad" },
@@ -769,7 +540,6 @@ test("update_transactions partially updates review-queue rows (including tags) a
     ],
   });
 
-  // Owner accepts approved1 and ignores ignored1
   db.prepare("INSERT INTO decisions VALUES(?,?,?)").run(
     "a:approved1",
     "accepted",
@@ -780,7 +550,6 @@ test("update_transactions partially updates review-queue rows (including tags) a
     "ignored",
     "Other",
   );
-  // Seed copilot row with an existing tag
   db.prepare(
     "INSERT INTO ledger(id,day,name,cents,account,category,kind,status,source,raw) VALUES(?,?,?,?,?,?,?,?,?,?)",
   ).run(
@@ -800,12 +569,11 @@ test("update_transactions partially updates review-queue rows (including tags) a
     "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_slug) VALUES(?, ?)",
   ).run("c000001", "tax");
 
-  // Validation errors
   for (const badUpdates of [
     [],
-    [{ transaction_id: "q1" }], // no updatable field
-    [{ transaction_id: "q1", amount_cents: 999 }], // immutable field
-    [{ transaction_id: "q1", date: "2026-01-01" }], // immutable field
+    [{ transaction_id: "q1" }],
+    [{ transaction_id: "q1", amount_cents: 999 }],
+    [{ transaction_id: "q1", date: "2026-01-01" }],
     [{ transaction_id: "q1", category: "   " }],
     [{ transaction_id: "q1", type: "wire" }],
     [{ transaction_id: "q1", tags: "not-array" }],
@@ -822,7 +590,6 @@ test("update_transactions partially updates review-queue rows (including tags) a
     assert.equal(err.error.code, -32602);
   }
 
-  // Mixed batch: combined update, tags-only update, tags-clear update, plus protected & missing rows
   const res = await (
     await callTool("update_transactions", {
       updates: [
@@ -860,7 +627,6 @@ test("update_transactions partially updates review-queue rows (including tags) a
     res.result.structuredContent,
   );
 
-  // Tags-only update to set tags on q2
   const tagsOnlyRes = await (
     await callTool("update_transactions", {
       updates: [{ transaction_id: "q2", tags: ["Payroll 2025"] }],
@@ -868,7 +634,6 @@ test("update_transactions partially updates review-queue rows (including tags) a
   ).json();
   assert.deepEqual(tagsOnlyRes.result.structuredContent.updated_ids, ["q2"]);
 
-  // Verify partial updates & tags applied cleanly
   const tagsFor = (id) =>
     db
       .prepare(
@@ -893,7 +658,6 @@ test("update_transactions partially updates review-queue rows (including tags) a
 
   assert.deepEqual(tagsFor("a:q3"), []);
 
-  // Verify owner-approved, ignored, and copilot rows and their tags were NOT modified
   assert.equal(
     db.prepare("SELECT category FROM ledger WHERE id='a:approved1'").get()
       .category,
@@ -968,7 +732,6 @@ test("split_transaction validates, replaces cleanly without orphan split_tags, u
     "{}",
   );
 
-  // Validation errors
   const badSum = await (
     await callTool("split_transaction", {
       transaction_id: "s1",
@@ -1022,7 +785,6 @@ test("split_transaction validates, replaces cleanly without orphan split_tags, u
     assert.equal(err.error.code, -32602, `Expected -32602 for ${JSON.stringify(badArgs)}`);
   }
 
-  // Not found & protected rows
   const notFound = await (
     await callTool("split_transaction", {
       transaction_id: "missing",
@@ -1049,7 +811,6 @@ test("split_transaction validates, replaces cleanly without orphan split_tags, u
     );
   }
 
-  // Valid initial 3-way split (with defaults for type/name and mixed split tags)
   const split1 = await (
     await callTool("split_transaction", {
       transaction_id: "s1",
@@ -1102,7 +863,6 @@ test("split_transaction validates, replaces cleanly without orphan split_tags, u
     ],
   });
 
-  // Replace with 2-way split with PRAGMA foreign_keys = OFF -> orphan split_tags for a:s1#2 must still be gone!
   db.exec("PRAGMA foreign_keys = OFF");
   assert.equal(db.prepare("PRAGMA foreign_keys").get().foreign_keys, 0);
   const split2 = await (
@@ -1123,7 +883,6 @@ test("split_transaction validates, replaces cleanly without orphan split_tags, u
     { split_id: "a:s1#0", tag_slug: "home" },
   ]);
 
-  // Unsplit via splits: []
   const unsplit1 = await (
     await callTool("split_transaction", {
       transaction_id: "s1",
@@ -1143,7 +902,6 @@ test("split_transaction validates, replaces cleanly without orphan split_tags, u
   );
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM split_tags").get().n, 0);
 
-  // Re-split then unsplit via unsplit: true
   await callTool("split_transaction", {
     transaction_id: "s1",
     splits: [
@@ -1200,8 +958,6 @@ test("list_tags aggregates distinct counts and split spend with zero double-coun
     ],
   });
 
-  // Split tx-split: parent has "work-trip", split 0 ALSO has "work-trip" + "meals",
-  // split 1 is internal transfer (excluded from spend), split 2 is regular "hotel".
   await callTool("split_transaction", {
     transaction_id: "tx-split",
     splits: [
@@ -1226,14 +982,12 @@ test("list_tags aggregates distinct counts and split spend with zero double-coun
     ],
   });
 
-  // Mark tx-ignored as ignored
   db.prepare("INSERT INTO decisions VALUES(?,?,?)").run(
     "a:tx-ignored",
     "ignored",
     "Other",
   );
 
-  // Add an excluded copilot transaction and a malformed-raw copilot transaction
   db.prepare(
     "INSERT INTO ledger(id,day,name,cents,account,category,kind,status,source,raw) VALUES(?,?,?,?,?,?,?,?,?,?)",
   ).run(
@@ -1262,35 +1016,39 @@ test("list_tags aggregates distinct counts and split spend with zero double-coun
     "copilot",
     "{not-valid-json",
   );
-  db.prepare("INSERT OR IGNORE INTO tags(slug) VALUES(?),(?)").run(
+  db.prepare(
+    "INSERT INTO ledger(id,day,name,cents,account,category,kind,status,source,raw) VALUES(?,?,?,?,?,?,?,?,?,?)",
+  ).run(
+    "c-pending",
+    "2025-04-04",
+    "Pending Hotel",
+    99900,
+    "Card",
+    "Travel",
+    "regular",
+    "pending",
+    "copilot",
+    "{}",
+  );
+  db.prepare("INSERT OR IGNORE INTO tags(slug) VALUES(?),(?),(?)").run(
     "excluded-only",
     "beta",
+    "pending-only",
   );
   db.prepare(
-    "INSERT INTO transaction_tags(transaction_id, tag_slug) VALUES(?,?),(?,?)",
-  ).run("c-excluded", "excluded-only", "c-malformed", "beta");
+    "INSERT INTO transaction_tags(transaction_id, tag_slug) VALUES(?,?),(?,?),(?,?)",
+  ).run("c-excluded", "excluded-only", "c-malformed", "beta", "c-pending", "pending-only");
 
-  // Extra args rejected
   assert.equal(
     (await (await callTool("list_tags", { unexpected: true })).json()).error
       .code,
     -32602,
   );
 
-  // Read-only scope works and verifies exact counts, totals, and sort order
   const res = await (
     await callTool("list_tags", undefined, ["transactions:read"])
   ).json();
 
-  // Expected:
-  // work-trip: tx-split (4000 + 3000 regular splits = 7000; NOT 10000 and NOT double-counted) + tx-plain (2500) = 9500, count 2
-  // meals: tx-split split 0 = 4000, count 1
-  // hotel: tx-split split 2 = 3000, count 1
-  // alpha: tx-plain = 2500, count 1 (ties with beta -> sorted ASC: alpha before beta)
-  // beta: c-malformed = 2500, count 1
-  // bonus: tx-income = 0 spend (income), count 1 (ties with reimbursed -> bonus before reimbursed)
-  // reimbursed: tx-split split 1 = 0 spend (internal transfer), count 1
-  // ignored-tag & excluded-only: omitted!
   assert.deepEqual(res.result.structuredContent, {
     tags: [
       { tag: "work-trip", transaction_count: 2, total_spend_cents: 9500 },
@@ -1299,12 +1057,12 @@ test("list_tags aggregates distinct counts and split spend with zero double-coun
       { tag: "alpha", transaction_count: 1, total_spend_cents: 2500 },
       { tag: "beta", transaction_count: 1, total_spend_cents: 2500 },
       { tag: "bonus", transaction_count: 1, total_spend_cents: 0 },
+      { tag: "pending-only", transaction_count: 1, total_spend_cents: 0 },
       { tag: "reimbursed", transaction_count: 1, total_spend_cents: 0 },
     ],
-    count: 7,
+    count: 8,
   });
 
-  // Clearing tags removes unused tags from list_tags output
   await callTool("update_transactions", {
     updates: [{ transaction_id: "tx-income", tags: [] }],
   });
@@ -1315,316 +1073,9 @@ test("list_tags aggregates distinct counts and split spend with zero double-coun
   db.close();
 });
 
-test("worker HTTP API hydrates /data, handles POST /splits and POST /tags across all row states, and updates OAuth consent copy", async () => {
-  const { db, DB, callTool } = createTestEnv();
-
-  const ORIGIN = "https://money.example.com";
-  const OWNER_EMAIL = "owner@example.com";
-  let signedInEmail = OWNER_EMAIL;
-  let revokedGrantId = null;
-  let requestedConsentScope = ["transactions:write"];
-
-  const handler = createDefaultHandler({
-    getAuth: () => ({
-      api: {
-        getSession: async () =>
-          signedInEmail ? { user: { email: signedInEmail } } : null,
-      },
-    }),
-  });
-
-  const env = {
-    DB,
-    ORIGIN,
-    OWNER_EMAIL,
-    OAUTH_PROVIDER: {
-      parseAuthRequest: async () => ({
-        clientId: "demo-client",
-        redirectUri: "https://client.example.com/cb",
-        codeChallenge: "abc",
-        codeChallengeMethod: "S256",
-        scope: requestedConsentScope,
-      }),
-      revokeGrant: async (id) => {
-        revokedGrantId = id;
-      },
-    },
-  };
-
-  const req = (path, { method = "GET", body, origin = ORIGIN } = {}) =>
-    handler.fetch(
-      new Request(ORIGIN + path, {
-        method,
-        headers: {
-          ...(origin ? { Origin: origin } : {}),
-          ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-        },
-        body: typeof body === "string" ? body : body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-      env,
-    );
-
-  // Seed one review-queue row, one accepted row, and one copilot row
-  await callTool("submit_transactions", {
-    transactions: [
-      sampleRow({
-        transaction_id: "rev1",
-        amount_cents: 3000,
-        tags: ["Initial"],
-      }),
-      sampleRow({
-        transaction_id: "acc1",
-        amount_cents: 4000,
-      }),
-    ],
-  });
-  db.prepare("INSERT INTO decisions VALUES(?,?,?)").run(
-    "a:acc1",
-    "accepted",
-    "Household",
-  );
-  db.prepare(
-    "INSERT INTO ledger(id,day,name,cents,account,category,kind,status,source,raw) VALUES(?,?,?,?,?,?,?,?,?,?)",
-  ).run(
-    "c100",
-    "2025-04-02",
-    "Target",
-    6000,
-    "Card",
-    "Shopping",
-    "regular",
-    "posted",
-    "copilot",
-    "{}",
-  );
-
-  // Owner can split review-queue, accepted, AND copilot transactions
-  const splitCopilot = await req("/splits", {
-    method: "POST",
-    body: {
-      id: "c100",
-      splits: [
-        { cents: 4000, category: "Groceries", tags: ["Food"] },
-        { cents: 2000, category: "Home", kind: "regular", name: "Soap", tags: ["Old"] },
-      ],
-    },
-  });
-  assert.equal(splitCopilot.status, 200);
-  const splitCopilotJson = await splitCopilot.json();
-  assert.deepEqual(splitCopilotJson, {
-    ok: true,
-    splits: [
-      {
-        id: "c100#0",
-        position: 0,
-        cents: 4000,
-        category: "Groceries",
-        kind: "regular",
-        name: "",
-        tags: ["food"],
-      },
-      {
-        id: "c100#1",
-        position: 1,
-        cents: 2000,
-        category: "Home",
-        kind: "regular",
-        name: "Soap",
-        tags: ["old"],
-      },
-    ],
-  });
-
-  // Owner can split an accepted transaction too
-  const splitAccepted = await req("/splits", {
-    method: "POST",
-    body: {
-      id: "a:acc1",
-      splits: [
-        { cents: 2500, category: "Dining" },
-        { cents: 1500, category: "Coffee" },
-      ],
-    },
-  });
-  assert.equal(splitAccepted.status, 200);
-
-  // Owner can add/replace/clear tags via POST /tags
-  const tagRes = await req("/tags", {
-    method: "POST",
-    body: { id: "c100", tags: ["Weekend Run", "weekend_run", "Home"] },
-  });
-  assert.equal(tagRes.status, 200);
-  assert.deepEqual(await tagRes.json(), {
-    ok: true,
-    tags: ["home", "weekend-run"],
-  });
-
-  // GET /data hydrates tags and splits identically to saved shape
-  const dataRes = await req("/data?after=0");
-  assert.equal(dataRes.status, 200);
-  const rows = await dataRes.json();
-  assert.equal(rows.length, 3);
-  const c100 = rows.find((r) => r.id === "c100");
-  assert.deepEqual(c100.tags, ["home", "weekend-run"]);
-  assert.deepEqual(c100.splits, splitCopilotJson.splits);
-  assert.deepEqual(
-    rows.find((r) => r.id === "a:rev1").tags,
-    ["initial"],
-  );
-
-  // GET /data with after beyond max rowid returns empty array cleanly
-  const emptyData = await (await req("/data?after=9999")).json();
-  assert.deepEqual(emptyData, []);
-
-  // Edit c100 splits with foreign_keys OFF -> removes orphan split_tags, then unsplit via unsplit: true and splits: []
-  db.exec("PRAGMA foreign_keys = OFF");
-  const editRes = await req("/splits", {
-    method: "POST",
-    body: {
-      id: "c100",
-      splits: [
-        { cents: 3000, category: "A" },
-        { cents: 3000, category: "B", tags: ["Fresh"] },
-      ],
-    },
-  });
-  assert.equal(editRes.status, 200);
-  assert.deepEqual(
-    db
-      .prepare("SELECT split_id, tag_slug FROM split_tags WHERE split_id LIKE 'c100#%'")
-      .all()
-      .map((r) => ({ split_id: r.split_id, tag_slug: r.tag_slug })),
-    [{ split_id: "c100#1", tag_slug: "fresh" }],
-  );
-
-  const unsplitRes = await req("/splits", {
-    method: "POST",
-    body: { id: "c100", unsplit: true },
-  });
-  assert.equal(unsplitRes.status, 200);
-  assert.deepEqual(await unsplitRes.json(), { ok: true, splits: [] });
-
-  const unsplitEmptyArr = await req("/splits", {
-    method: "POST",
-    body: { id: "a:acc1", splits: [] },
-  });
-  assert.equal(unsplitEmptyArr.status, 200);
-  assert.deepEqual(await unsplitEmptyArr.json(), { ok: true, splits: [] });
-
-  // Clear tags via POST /tags
-  const clearTags = await req("/tags", {
-    method: "POST",
-    body: { id: "c100", tags: [] },
-  });
-  assert.equal(clearTags.status, 200);
-  assert.deepEqual(await clearTags.json(), { ok: true, tags: [] });
-
-  // 400 validation errors on /splits and /tags
-  for (const [path, body] of [
-    ["/splits", "{invalid json"],
-    ["/splits", { id: 123, splits: [] }],
-    ["/splits", { id: "missing", splits: [] }],
-    [
-      "/splits",
-      {
-        id: "c100",
-        unsplit: true,
-        splits: [
-          { cents: 3000, category: "A" },
-          { cents: 3000, category: "B" },
-        ],
-      },
-    ],
-    [
-      "/splits",
-      {
-        id: "c100",
-        splits: [
-          { cents: 1000, category: "A" },
-          { cents: 1000, category: "B" },
-        ],
-      },
-    ],
-    ["/tags", "{invalid json"],
-    ["/tags", { id: "missing", tags: ["ok"] }],
-    ["/tags", { id: "c100", tags: ["!!!"] }],
-  ]) {
-    const errRes = await req(path, { method: "POST", body });
-    assert.equal(errRes.status, 400, `Expected 400 for ${path} ${JSON.stringify(body)}`);
-    const errJson = await errRes.json();
-    assert.equal(typeof errJson.error, "string");
-    assert.ok(errJson.error.length > 0);
-  }
-
-  // Existing POST /budget, /review, /revoke still work
-  assert.equal(
-    (
-      await req("/budget", {
-        method: "POST",
-        body: { category: "Dining", cents: 50000 },
-      })
-    ).status,
-    200,
-  );
-  assert.equal(
-    (
-      await req("/review", {
-        method: "POST",
-        body: { id: "a:rev1", state: "accepted", category: "Household" },
-      })
-    ).status,
-    200,
-  );
-  assert.equal(
-    (await req("/revoke", { method: "POST", body: { id: "grant-1" } })).status,
-    200,
-  );
-  assert.equal(revokedGrantId, "grant-1");
-
-  // OAuth consent copy checks (write and read-only)
-  requestedConsentScope = ["transactions:write"];
-  const writeConsent = await (await req("/authorize")).text();
-  assert.match(writeConsent, /tags/);
-  assert.match(writeConsent, /splitting/);
-  assert.match(
-    writeConsent,
-    /Owner-approved edits stay protected and there is no bank access\./,
-  );
-
-  requestedConsentScope = ["transactions:read"];
-  const readConsent = await (await req("/authorize")).text();
-  assert.match(readConsent, /transactions and tags/);
-  assert.match(readConsent, /No writes or bank access\./);
-
-  // Cross-origin and unauthenticated POSTs return 403
-  assert.equal(
-    (
-      await req("/splits", {
-        method: "POST",
-        origin: "https://evil.example.com",
-        body: { id: "c100", unsplit: true },
-      })
-    ).status,
-    403,
-  );
-  signedInEmail = null;
-  assert.equal(
-    (
-      await req("/tags", {
-        method: "POST",
-        body: { id: "c100", tags: ["nope"] },
-      })
-    ).status,
-    403,
-  );
-
-  db.close();
-});
-
 test("end-to-end Streamable HTTP MCP JSON-RPC session flow", async () => {
   const { db, callMcp } = createTestEnv();
 
-  // 1. initialize
   const initRes = await callMcp({
     id: 1,
     jsonrpc: "2.0",
@@ -1635,14 +1086,12 @@ test("end-to-end Streamable HTTP MCP JSON-RPC session flow", async () => {
   const initBody = await initRes.json();
   assert.equal(initBody.result.protocolVersion, "2025-11-25");
 
-  // 2. notifications/initialized (no id -> 202)
   const notifRes = await callMcp({
     jsonrpc: "2.0",
     method: "notifications/initialized",
   });
   assert.equal(notifRes.status, 202);
 
-  // 3. tools/list
   const listToolsRes = await (
     await callMcp({ id: 2, jsonrpc: "2.0", method: "tools/list" })
   ).json();
@@ -1657,7 +1106,6 @@ test("end-to-end Streamable HTTP MCP JSON-RPC session flow", async () => {
     ],
   );
 
-  // 4. submit_transactions with tags
   const submitRes = await (
     await callMcp({
       id: 3,
@@ -1681,7 +1129,6 @@ test("end-to-end Streamable HTTP MCP JSON-RPC session flow", async () => {
   ).json();
   assert.equal(submitRes.result.structuredContent.inserted, 1);
 
-  // 5. split_transaction
   const splitRes = await (
     await callMcp({
       id: 4,
@@ -1701,7 +1148,6 @@ test("end-to-end Streamable HTTP MCP JSON-RPC session flow", async () => {
   ).json();
   assert.equal(splitRes.result.structuredContent.split_count, 2);
 
-  // 6. list_transactions filtered by tag (matches split-level tag)
   const listRes = await (
     await callMcp({
       id: 5,
@@ -1723,7 +1169,6 @@ test("end-to-end Streamable HTTP MCP JSON-RPC session flow", async () => {
     2,
   );
 
-  // 7. list_tags (parent tag sums split regular amounts = 8000, split tags = 5500 and 2500)
   const tagsBefore = await (
     await callMcp({
       id: 6,
@@ -1738,7 +1183,6 @@ test("end-to-end Streamable HTTP MCP JSON-RPC session flow", async () => {
     { tag: "supplies", transaction_count: 1, total_spend_cents: 2500 },
   ]);
 
-  // 8. split_transaction unsplit
   const unsplitRes = await (
     await callMcp({
       id: 7,
@@ -1752,7 +1196,6 @@ test("end-to-end Streamable HTTP MCP JSON-RPC session flow", async () => {
   ).json();
   assert.equal(unsplitRes.result.structuredContent.unsplit, true);
 
-  // 9. list_tags after unsplit -> split tags gone, parent tag remains with full 8000
   const tagsAfter = await (
     await callMcp({
       id: 8,

@@ -4,13 +4,27 @@ export const MAX_TAGS = 20;
 export const MAX_TAG_LENGTH = 64;
 
 const MAX_TEXT_LENGTH = 250;
-const REVIEW_QUEUE_GUARD =
+export const REVIEW_QUEUE_GUARD =
   "l.source != 'copilot' AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.id = l.id)";
 
 export const isPlainObject = (x) =>
   Boolean(x) && typeof x === "object" && !Array.isArray(x);
 
 const uniqueSorted = (arr) => [...new Set(arr)].sort();
+
+function groupBy(rows, keyFn, valFn) {
+  const map = new Map();
+  for (const row of rows || []) {
+    const key = keyFn(row);
+    let list = map.get(key);
+    if (!list) {
+      list = [];
+      map.set(key, list);
+    }
+    list.push(valFn(row));
+  }
+  return map;
+}
 
 export function normalizeTag(raw) {
   if (typeof raw !== "string") return null;
@@ -113,6 +127,46 @@ export function validateSplitItems(
   return { ok: true, splits: normalizedSplits };
 }
 
+export function parseSplitRequest(body, { allowedKeys } = {}) {
+  if (!isPlainObject(body))
+    return { ok: false, error: "Invalid JSON body" };
+  if (allowedKeys && Object.keys(body).some((k) => !allowedKeys.has(k)))
+    return { ok: false, error: "Invalid split_transaction parameters" };
+  if (body.unsplit !== undefined && typeof body.unsplit !== "boolean")
+    return { ok: false, error: "unsplit must be a boolean" };
+
+  if (body.unsplit === true) {
+    if (
+      body.splits !== undefined &&
+      (!Array.isArray(body.splits) || body.splits.length > 0)
+    )
+      return {
+        ok: false,
+        error: "Cannot pass non-empty splits when unsplit is true",
+      };
+    return { ok: true, unsplit: true, splits: [] };
+  }
+  if (body.splits === undefined)
+    return { ok: false, error: "Either splits or unsplit: true is required" };
+  if (!Array.isArray(body.splits))
+    return { ok: false, error: "Splits must be an array" };
+  if (body.splits.length === 0)
+    return { ok: true, unsplit: true, splits: [] };
+  return { ok: true, unsplit: false, splits: body.splits };
+}
+
+export function buildSplitRecords(txId, splits) {
+  return (splits || []).map((s, position) => ({
+    id: `${txId}#${position}`,
+    position,
+    cents: s.cents,
+    category: s.category,
+    kind: s.kind,
+    name: s.name || "",
+    tags: uniqueSorted(s.tags || []),
+  }));
+}
+
 export function effectiveEntries(tx) {
   const parentTags = tx.tags || [];
   if (tx.splits?.length > 0) {
@@ -150,43 +204,29 @@ export async function hydrateTransactions(DB, rows) {
     ).bind(idsJson),
   ]);
 
-  const txTagsMap = new Map();
-  for (const row of txTagRes?.results || []) {
-    let list = txTagsMap.get(row.transaction_id);
-    if (!list) {
-      list = [];
-      txTagsMap.set(row.transaction_id, list);
-    }
-    list.push(row.tag_slug);
-  }
-
-  const splitTagsMap = new Map();
-  for (const row of splitTagRes?.results || []) {
-    let list = splitTagsMap.get(row.split_id);
-    if (!list) {
-      list = [];
-      splitTagsMap.set(row.split_id, list);
-    }
-    list.push(row.tag_slug);
-  }
-
-  const splitsMap = new Map();
-  for (const row of splitRes?.results || []) {
-    let list = splitsMap.get(row.transaction_id);
-    if (!list) {
-      list = [];
-      splitsMap.set(row.transaction_id, list);
-    }
-    list.push({
-      id: row.id,
-      position: row.position,
-      cents: row.cents,
-      category: row.category,
-      kind: row.kind,
-      name: row.name,
-      tags: splitTagsMap.get(row.id) || [],
-    });
-  }
+  const txTagsMap = groupBy(
+    txTagRes?.results,
+    (r) => r.transaction_id,
+    (r) => r.tag_slug,
+  );
+  const splitTagsMap = groupBy(
+    splitTagRes?.results,
+    (r) => r.split_id,
+    (r) => r.tag_slug,
+  );
+  const splitsMap = groupBy(
+    splitRes?.results,
+    (r) => r.transaction_id,
+    (r) => ({
+      id: r.id,
+      position: r.position,
+      cents: r.cents,
+      category: r.category,
+      kind: r.kind,
+      name: r.name,
+      tags: splitTagsMap.get(r.id) || [],
+    }),
+  );
 
   return rows.map((row) => ({
     ...row,
@@ -195,6 +235,17 @@ export async function hydrateTransactions(DB, rows) {
   }));
 }
 
+export function reviewQueueTouchStatement(DB, txId) {
+  return DB.prepare(
+    `UPDATE ledger SET name = name WHERE id = ? AND EXISTS (SELECT 1 FROM ledger l WHERE l.id = ledger.id AND ${REVIEW_QUEUE_GUARD})`,
+  ).bind(txId);
+}
+
+const guardClause = (guardReviewQueue) =>
+  guardReviewQueue
+    ? ` AND EXISTS (SELECT 1 FROM ledger l WHERE l.id = ? AND ${REVIEW_QUEUE_GUARD})`
+    : "";
+
 export function replaceTransactionTagsStatements(
   DB,
   txId,
@@ -202,34 +253,24 @@ export function replaceTransactionTagsStatements(
   { guardReviewQueue = false } = {},
 ) {
   const cleanTags = uniqueSorted(tags || []);
+  const guardSql = guardClause(guardReviewQueue);
+  const guardBind = guardReviewQueue ? [txId] : [];
   const stmts = [
-    guardReviewQueue
-      ? DB.prepare(
-          `DELETE FROM transaction_tags WHERE transaction_id = ? AND EXISTS (SELECT 1 FROM ledger l WHERE l.id = ? AND ${REVIEW_QUEUE_GUARD})`,
-        ).bind(txId, txId)
-      : DB.prepare(
-          "DELETE FROM transaction_tags WHERE transaction_id = ?",
-        ).bind(txId),
+    DB.prepare(
+      `DELETE FROM transaction_tags WHERE transaction_id = ?${guardSql}`,
+    ).bind(txId, ...guardBind),
   ];
 
-  for (const tag of cleanTags) {
-    if (guardReviewQueue) {
-      stmts.push(
-        DB.prepare(
-          `INSERT OR IGNORE INTO tags(slug) SELECT ? WHERE EXISTS (SELECT 1 FROM ledger l WHERE l.id = ? AND ${REVIEW_QUEUE_GUARD})`,
-        ).bind(tag, txId),
-        DB.prepare(
-          `INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_slug) SELECT l.id, ? FROM ledger l WHERE l.id = ? AND ${REVIEW_QUEUE_GUARD}`,
-        ).bind(tag, txId),
-      );
-    } else {
-      stmts.push(
-        DB.prepare("INSERT OR IGNORE INTO tags(slug) VALUES(?)").bind(tag),
-        DB.prepare(
-          "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_slug) VALUES(?, ?)",
-        ).bind(txId, tag),
-      );
-    }
+  if (cleanTags.length) {
+    const tagsJson = JSON.stringify(cleanTags);
+    stmts.push(
+      DB.prepare(
+        `INSERT OR IGNORE INTO tags(slug) SELECT value FROM json_each(?) WHERE 1=1${guardSql}`,
+      ).bind(tagsJson, ...guardBind),
+      DB.prepare(
+        `INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_slug) SELECT ?, value FROM json_each(?) WHERE 1=1${guardSql}`,
+      ).bind(txId, tagsJson, ...guardBind),
+    );
   }
   return stmts;
 }
@@ -240,58 +281,39 @@ export function replaceTransactionSplitsStatements(
   splits,
   { guardReviewQueue = false } = {},
 ) {
+  const guardSql = guardClause(guardReviewQueue);
+  const guardBind = guardReviewQueue ? [txId] : [];
+  const records = buildSplitRecords(txId, splits);
+
   const stmts = [
-    guardReviewQueue
-      ? DB.prepare(
-          `DELETE FROM split_tags WHERE split_id IN (SELECT id FROM transaction_splits WHERE transaction_id = ?) AND EXISTS (SELECT 1 FROM ledger l WHERE l.id = ? AND ${REVIEW_QUEUE_GUARD})`,
-        ).bind(txId, txId)
-      : DB.prepare(
-          "DELETE FROM split_tags WHERE split_id IN (SELECT id FROM transaction_splits WHERE transaction_id = ?)",
-        ).bind(txId),
-    guardReviewQueue
-      ? DB.prepare(
-          `DELETE FROM transaction_splits WHERE transaction_id = ? AND EXISTS (SELECT 1 FROM ledger l WHERE l.id = ? AND ${REVIEW_QUEUE_GUARD})`,
-        ).bind(txId, txId)
-      : DB.prepare(
-          "DELETE FROM transaction_splits WHERE transaction_id = ?",
-        ).bind(txId),
+    DB.prepare(
+      `DELETE FROM split_tags WHERE split_id IN (SELECT id FROM transaction_splits WHERE transaction_id = ?)${guardSql}`,
+    ).bind(txId, ...guardBind),
+    DB.prepare(
+      `DELETE FROM transaction_splits WHERE transaction_id = ?${guardSql}`,
+    ).bind(txId, ...guardBind),
   ];
 
-  for (let i = 0; i < (splits || []).length; i++) {
-    const s = splits[i];
-    const splitId = `${txId}#${i}`;
-    if (guardReviewQueue) {
-      stmts.push(
-        DB.prepare(
-          `INSERT INTO transaction_splits(id, transaction_id, position, cents, category, kind, name) SELECT ?, l.id, ?, ?, ?, ?, ? FROM ledger l WHERE l.id = ? AND ${REVIEW_QUEUE_GUARD}`,
-        ).bind(splitId, i, s.cents, s.category, s.kind, s.name || "", txId),
-      );
-    } else {
-      stmts.push(
-        DB.prepare(
-          "INSERT INTO transaction_splits(id, transaction_id, position, cents, category, kind, name) VALUES(?, ?, ?, ?, ?, ?, ?)",
-        ).bind(splitId, txId, i, s.cents, s.category, s.kind, s.name || ""),
-      );
-    }
+  if (records.length) {
+    stmts.push(
+      DB.prepare(
+        `INSERT INTO transaction_splits(id, transaction_id, position, cents, category, kind, name) SELECT json_extract(value, '$.id'), ?, json_extract(value, '$.position'), json_extract(value, '$.cents'), json_extract(value, '$.category'), json_extract(value, '$.kind'), json_extract(value, '$.name') FROM json_each(?) WHERE 1=1${guardSql}`,
+      ).bind(txId, JSON.stringify(records), ...guardBind),
+    );
 
-    for (const tag of uniqueSorted(s.tags || [])) {
-      if (guardReviewQueue) {
-        stmts.push(
-          DB.prepare(
-            `INSERT OR IGNORE INTO tags(slug) SELECT ? WHERE EXISTS (SELECT 1 FROM ledger l WHERE l.id = ? AND ${REVIEW_QUEUE_GUARD})`,
-          ).bind(tag, txId),
-          DB.prepare(
-            `INSERT OR IGNORE INTO split_tags(split_id, tag_slug) SELECT ts.id, ? FROM transaction_splits ts JOIN ledger l ON l.id = ts.transaction_id WHERE ts.id = ? AND ${REVIEW_QUEUE_GUARD}`,
-          ).bind(tag, splitId),
-        );
-      } else {
-        stmts.push(
-          DB.prepare("INSERT OR IGNORE INTO tags(slug) VALUES(?)").bind(tag),
-          DB.prepare(
-            "INSERT OR IGNORE INTO split_tags(split_id, tag_slug) VALUES(?, ?)",
-          ).bind(splitId, tag),
-        );
-      }
+    const allSplitTags = uniqueSorted(records.flatMap((r) => r.tags));
+    if (allSplitTags.length) {
+      const splitTagPairs = records.flatMap((r) =>
+        r.tags.map((tag) => ({ split_id: r.id, tag_slug: tag })),
+      );
+      stmts.push(
+        DB.prepare(
+          `INSERT OR IGNORE INTO tags(slug) SELECT value FROM json_each(?) WHERE 1=1${guardSql}`,
+        ).bind(JSON.stringify(allSplitTags), ...guardBind),
+        DB.prepare(
+          `INSERT OR IGNORE INTO split_tags(split_id, tag_slug) SELECT json_extract(value, '$.split_id'), json_extract(value, '$.tag_slug') FROM json_each(?) WHERE 1=1${guardSql}`,
+        ).bind(JSON.stringify(splitTagPairs), ...guardBind),
+      );
     }
   }
   return stmts;
@@ -308,7 +330,7 @@ function isExcludedRaw(raw) {
 
 export async function listTagSummaries(DB) {
   const { results: rawRows = [] } = await DB.prepare(
-    "SELECT l.id, l.name, l.cents, l.category, l.kind, l.raw, d.state, d.category AS override FROM ledger l LEFT JOIN decisions d ON l.id = d.id WHERE COALESCE(d.state, '') != 'ignored' AND (EXISTS (SELECT 1 FROM transaction_tags tt WHERE tt.transaction_id = l.id) OR EXISTS (SELECT 1 FROM transaction_splits ts JOIN split_tags st ON st.split_id = ts.id WHERE ts.transaction_id = l.id))",
+    "SELECT l.id, l.name, l.cents, l.category, l.kind, l.status, l.raw, d.state, d.category AS override FROM ledger l LEFT JOIN decisions d ON l.id = d.id WHERE COALESCE(d.state, '') != 'ignored' AND (EXISTS (SELECT 1 FROM transaction_tags tt WHERE tt.transaction_id = l.id) OR EXISTS (SELECT 1 FROM transaction_splits ts JOIN split_tags st ON st.split_id = ts.id WHERE ts.transaction_id = l.id))",
   ).all();
 
   const eligible = rawRows.filter((row) => !isExcludedRaw(row.raw));
@@ -319,11 +341,7 @@ export async function listTagSummaries(DB) {
 
   for (const tx of hydrated) {
     const entries = effectiveEntries(tx);
-    const txTags = new Set(tx.tags || []);
-    for (const s of tx.splits || []) {
-      for (const tag of s.tags || []) txTags.add(tag);
-    }
-    if (!txTags.size) continue;
+    const txTags = new Set(entries.flatMap((e) => e.tags));
 
     for (const tag of txTags) {
       let item = stats.get(tag);
@@ -334,6 +352,7 @@ export async function listTagSummaries(DB) {
       item.transaction_count += 1;
     }
 
+    if (tx.status !== "posted") continue;
     for (const entry of entries) {
       if (entry.kind !== "regular") continue;
       for (const tag of entry.tags) {
@@ -343,11 +362,9 @@ export async function listTagSummaries(DB) {
     }
   }
 
-  return [...stats.values()]
-    .filter((item) => item.transaction_count > 0)
-    .sort(
-      (a, b) =>
-        b.total_spend_cents - a.total_spend_cents ||
-        (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0),
-    );
+  return [...stats.values()].sort(
+    (a, b) =>
+      b.total_spend_cents - a.total_spend_cents ||
+      (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0),
+  );
 }

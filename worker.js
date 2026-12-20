@@ -5,9 +5,11 @@ import OAuthProvider, {
 } from "@cloudflare/workers-oauth-provider";
 import { apiHandler } from "./mcp.js";
 import {
+  buildSplitRecords,
   hydrateTransactions,
   isPlainObject,
   normalizeTags,
+  parseSplitRequest,
   replaceTransactionSplitsStatements,
   replaceTransactionTagsStatements,
   validateSplitItems,
@@ -34,8 +36,55 @@ const html = (s, referrerPolicy = headers["Referrer-Policy"]) =>
     },
   });
 const deny = () => new Response("Access denied", { status: 403, headers });
+const json = (x) => Response.json(x, { headers });
 const badRequest = (error) =>
   Response.json({ error }, { status: 400, headers });
+
+async function handleSplitsPost(DB, x) {
+  if (!isPlainObject(x)) return badRequest("Invalid JSON body");
+  const txId = typeof x.id === "string" ? x.id.trim() : "";
+  if (!txId) return badRequest("Transaction id is required");
+  const req = parseSplitRequest(x);
+  if (!req.ok) return badRequest(req.error);
+
+  const parent = await DB.prepare(
+    "SELECT id, cents, kind FROM ledger WHERE id = ?",
+  )
+    .bind(txId)
+    .first();
+  if (!parent) return badRequest("Transaction not found");
+
+  if (req.unsplit) {
+    await DB.batch(replaceTransactionSplitsStatements(DB, parent.id, []));
+    return json({ ok: true, splits: [] });
+  }
+  const checked = validateSplitItems(req.splits, parent.cents, parent.kind);
+  if (!checked.ok) return badRequest(checked.error);
+
+  await DB.batch(
+    replaceTransactionSplitsStatements(DB, parent.id, checked.splits),
+  );
+  return json({
+    ok: true,
+    splits: buildSplitRecords(parent.id, checked.splits),
+  });
+}
+
+async function handleTagsPost(DB, x) {
+  if (!isPlainObject(x)) return badRequest("Invalid JSON body");
+  const txId = typeof x.id === "string" ? x.id.trim() : "";
+  if (!txId) return badRequest("Transaction id is required");
+  const checked = normalizeTags(x.tags);
+  if (!checked.ok) return badRequest(checked.error);
+
+  const parent = await DB.prepare("SELECT id FROM ledger WHERE id = ?")
+    .bind(txId)
+    .first();
+  if (!parent) return badRequest("Transaction not found");
+
+  await DB.batch(replaceTransactionTagsStatements(DB, parent.id, checked.tags));
+  return json({ ok: true, tags: checked.tags });
+}
 
 export function createDefaultHandler({
   page: htmlPage = page,
@@ -65,7 +114,7 @@ export function createDefaultHandler({
       }
       if (r.method === "POST" && r.headers.get("Origin") !== u.origin)
         return deny();
-      if (path === "/session") return Response.json({ ok: true }, { headers });
+      if (path === "/session") return json({ ok: true });
       if (path === "/authorize") {
         const q = await o.parseAuthRequest(r).catch(() => null);
         if (
@@ -122,7 +171,6 @@ export function createDefaultHandler({
           headers: { ...headers, Location: redirectTo },
         });
       }
-      const json = (x) => Response.json(x, { headers });
       if (path === "/data") {
         const after = Number(u.searchParams.get("after") || 0);
         const rows = (
@@ -142,76 +190,9 @@ export function createDefaultHandler({
           budgets: (await DB.prepare("SELECT * FROM budgets").all()).results,
         });
       if (r.method === "POST") {
-        if (path === "/splits") {
-          const x = await r.json().catch(() => null);
-          if (!isPlainObject(x)) return badRequest("Invalid JSON body");
-          if (typeof x.id !== "string" || !x.id.trim())
-            return badRequest("Transaction id is required");
-          if (x.unsplit !== undefined && typeof x.unsplit !== "boolean")
-            return badRequest("unsplit must be a boolean");
-          const parent = await DB.prepare(
-            "SELECT id, cents, kind FROM ledger WHERE id = ?",
-          )
-            .bind(x.id)
-            .first();
-          if (!parent) return badRequest("Transaction not found");
-          if (x.unsplit === true) {
-            if (
-              x.splits !== undefined &&
-              (!Array.isArray(x.splits) || x.splits.length > 0)
-            )
-              return badRequest(
-                "Cannot pass non-empty splits when unsplit is true",
-              );
-            await DB.batch(
-              replaceTransactionSplitsStatements(DB, parent.id, []),
-            );
-            return json({ ok: true, splits: [] });
-          }
-          if (Array.isArray(x.splits) && x.splits.length === 0) {
-            await DB.batch(
-              replaceTransactionSplitsStatements(DB, parent.id, []),
-            );
-            return json({ ok: true, splits: [] });
-          }
-          const checked = validateSplitItems(
-            x.splits,
-            parent.cents,
-            parent.kind,
-            { amountKey: "cents", kindKey: "kind" },
-          );
-          if (!checked.ok) return badRequest(checked.error);
-          await DB.batch(
-            replaceTransactionSplitsStatements(DB, parent.id, checked.splits),
-          );
-          const savedSplits = checked.splits.map((s, position) => ({
-            id: `${parent.id}#${position}`,
-            position,
-            cents: s.cents,
-            category: s.category,
-            kind: s.kind,
-            name: s.name,
-            tags: s.tags,
-          }));
-          return json({ ok: true, splits: savedSplits });
-        }
-        if (path === "/tags") {
-          const x = await r.json().catch(() => null);
-          if (!isPlainObject(x)) return badRequest("Invalid JSON body");
-          if (typeof x.id !== "string" || !x.id.trim())
-            return badRequest("Transaction id is required");
-          const parent = await DB.prepare("SELECT id FROM ledger WHERE id = ?")
-            .bind(x.id)
-            .first();
-          if (!parent) return badRequest("Transaction not found");
-          const checked = normalizeTags(x.tags);
-          if (!checked.ok) return badRequest(checked.error);
-          await DB.batch(
-            replaceTransactionTagsStatements(DB, parent.id, checked.tags),
-          );
-          return json({ ok: true, tags: checked.tags });
-        }
         const x = await r.json().catch(() => null);
+        if (path === "/splits") return handleSplitsPost(DB, x);
+        if (path === "/tags") return handleTagsPost(DB, x);
         if (!isPlainObject(x)) return deny();
         if (path === "/revoke" && typeof x.id === "string")
           await o.revokeGrant(x.id, "owner");
