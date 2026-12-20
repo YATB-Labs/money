@@ -1,4 +1,20 @@
-const TYPES = ["regular", "income", "internal transfer"];
+import {
+  TYPES,
+  MAX_BATCH,
+  MAX_TAGS,
+  REVIEW_QUEUE_GUARD,
+  isPlainObject,
+  normalizeTag,
+  normalizeTags,
+  parseSplitRequest,
+  validateSplitItems,
+  hydrateTransactions,
+  reviewQueueTouchStatement,
+  replaceTransactionTagsStatements,
+  replaceTransactionSplitsStatements,
+  listTagSummaries,
+} from "./domain.js";
+
 const STATUS_FILTERS = [
   "pending_review",
   "accepted",
@@ -6,7 +22,6 @@ const STATUS_FILTERS = [
   "posted",
   "pending",
 ];
-const MAX_BATCH = 50;
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
 
@@ -29,10 +44,18 @@ const fields = {
   type: { type: "string", enum: TYPES },
 };
 
+const tagsField = {
+  type: "array",
+  maxItems: MAX_TAGS,
+  items: { type: "string" },
+  description:
+    "Optional tags (normalized to lowercase hyphenated slugs, max 20).",
+};
+
 const submitTool = {
   name: "submit_transactions",
   description:
-    "Submit posted USD transactions and suggested categories for owner review. Skip pending entries. Repeat stable IDs safely (existing IDs are left unchanged). No banking credentials or full account numbers.",
+    "Submit posted USD transactions, suggested categories, and optional tags for owner review. Skip pending entries. Repeat stable IDs safely (existing IDs are left unchanged). No banking credentials or full account numbers.",
   annotations: {
     readOnlyHint: false,
     destructiveHint: false,
@@ -50,7 +73,7 @@ const submitTool = {
         maxItems: MAX_BATCH,
         items: {
           type: "object",
-          properties: fields,
+          properties: { ...fields, tags: tagsField },
           required: Object.keys(fields),
           additionalProperties: false,
         },
@@ -62,7 +85,7 @@ const submitTool = {
 const listTool = {
   name: "list_transactions",
   description:
-    "List stored transactions (review queue and ledger rows) for reconciliation. Supports optional date, account, status, and transaction_ids filters with cursor pagination. Never returns banking credentials or full account numbers.",
+    "List stored transactions (review queue and ledger rows) including tags and splits for reconciliation. Supports optional date, account, status, tag/tags, and transaction_ids filters with cursor pagination. Never returns banking credentials or full account numbers.",
   annotations: {
     readOnlyHint: true,
     destructiveHint: false,
@@ -93,6 +116,18 @@ const listTool = {
         description:
           "Filter by review state ('pending_review', 'accepted', 'ignored') or ledger settlement status ('posted', 'pending'). Omit to return all rows.",
       },
+      tag: {
+        type: "string",
+        description:
+          "Filter to transactions with this tag on the transaction or any split.",
+      },
+      tags: {
+        type: "array",
+        maxItems: MAX_TAGS,
+        items: { type: "string" },
+        description:
+          "Filter to transactions matching ALL listed tags (across transaction and split tags).",
+      },
       transaction_ids: {
         type: "array",
         minItems: 1,
@@ -118,7 +153,7 @@ const listTool = {
 const updateTool = {
   name: "update_transactions",
   description:
-    "Partially update category, type, and/or name on existing transactions still in the owner review queue. Owner-approved, ignored, and imported rows are never modified.",
+    "Partially update category, type, name, and/or tags on existing transactions still in the owner review queue. Owner-approved, ignored, and imported rows are never modified.",
   annotations: {
     readOnlyHint: false,
     destructiveHint: false,
@@ -143,6 +178,7 @@ const updateTool = {
             category: fields.category,
             type: fields.type,
             name: fields.name,
+            tags: tagsField,
           },
         },
       },
@@ -150,11 +186,75 @@ const updateTool = {
   },
 };
 
-const LIST_KEYS = new Set(Object.keys(listTool.inputSchema.properties));
-const UPDATE_KEYS = new Set(["transaction_id", "category", "type", "name"]);
+const splitTool = {
+  name: "split_transaction",
+  description:
+    "Split an unreviewed transaction in the owner review queue into 2 or more itemized portions whose amount_cents sum exactly to the parent amount, or unsplit it back to a single transaction. Owner-approved, ignored, and imported rows cannot be modified.",
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: {
+    type: "object",
+    required: ["transaction_id"],
+    additionalProperties: false,
+    properties: {
+      transaction_id: fields.transaction_id,
+      splits: {
+        type: "array",
+        maxItems: MAX_BATCH,
+        description:
+          "Itemized split portions (2-50 items summing to parent amount_cents), or an empty array [] to unsplit.",
+        items: {
+          type: "object",
+          required: ["amount_cents", "category"],
+          additionalProperties: false,
+          properties: {
+            amount_cents: fields.amount_cents,
+            category: fields.category,
+            type: fields.type,
+            name: fields.name,
+            tags: tagsField,
+          },
+        },
+      },
+      unsplit: {
+        type: "boolean",
+        description: "Set to true to remove existing splits.",
+      },
+    },
+  },
+};
 
-const isPlainObject = (x) =>
-  Boolean(x) && typeof x === "object" && !Array.isArray(x);
+const listTagsTool = {
+  name: "list_tags",
+  description:
+    "List active tags across non-ignored transactions with distinct transaction counts and total posted regular spend in cents (using split amounts without double-counting).",
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {},
+  },
+};
+
+const SUBMIT_KEYS = new Set([...Object.keys(fields), "tags"]);
+const LIST_KEYS = new Set(Object.keys(listTool.inputSchema.properties));
+const UPDATE_KEYS = new Set([
+  "transaction_id",
+  "category",
+  "type",
+  "name",
+  "tags",
+]);
+const SPLIT_KEYS = new Set(["transaction_id", "splits", "unsplit"]);
 
 const isNonEmptyString = (v, max = 250) =>
   typeof v === "string" && v.trim().length > 0 && v.length <= max;
@@ -165,18 +265,33 @@ const isValidDate = (s) =>
   Number.isFinite(Date.parse(s)) &&
   new Date(s).toISOString().startsWith(s);
 
+const toAgentId = (id) => (id.startsWith("a:") ? id : "a:" + id);
+const stripAgentPrefix = (id) => (id.startsWith("a:") ? id.slice(2) : id);
+const expandTransactionIds = (ids) => [
+  ...new Set(ids.flatMap((id) => (id.startsWith("a:") ? [id] : ["a:" + id, id]))),
+];
+const formatMcpSplit = (s) => ({
+  amount_cents: s.cents,
+  category: s.category,
+  type: s.kind,
+  name: s.name,
+  tags: s.tags,
+});
+
 export function valid(x) {
-  return (
-    isPlainObject(x) &&
-    Object.keys(x).length === 7 &&
-    Object.keys(fields).every((k) =>
+  if (!isPlainObject(x)) return false;
+  if (Object.keys(x).some((k) => !SUBMIT_KEYS.has(k))) return false;
+  if (
+    !Object.keys(fields).every((k) =>
       k === "amount_cents"
         ? Number.isSafeInteger(x[k]) && Math.abs(x[k]) < 1e12
         : isNonEmptyString(x[k]),
-    ) &&
-    TYPES.includes(x.type) &&
-    isValidDate(x.date)
-  );
+    )
+  )
+    return false;
+  if (!TYPES.includes(x.type) || !isValidDate(x.date)) return false;
+  if ("tags" in x && !normalizeTags(x.tags).ok) return false;
+  return true;
 }
 
 export function validUpdate(x) {
@@ -187,6 +302,7 @@ export function validUpdate(x) {
   if ("category" in x && !isNonEmptyString(x.category)) return false;
   if ("name" in x && !isNonEmptyString(x.name)) return false;
   if ("type" in x && !TYPES.includes(x.type)) return false;
+  if ("tags" in x && !normalizeTags(x.tags).ok) return false;
   return true;
 }
 
@@ -246,12 +362,25 @@ async function handleSubmit(a, DB, clientId, reply) {
   )
     return reply(undefined, { code: -32602, message: "Invalid transactions" });
 
-  const results = await DB.batch(
-    rows.map((x) =>
+  const stmts = [];
+  const ledgerResultIdx = [];
+  for (const x of rows) {
+    const txId = "a:" + x.transaction_id;
+    const normTags = x.tags?.length ? normalizeTags(x.tags).tags : [];
+    const tagsJson = normTags.length ? JSON.stringify(normTags) : null;
+    if (tagsJson) {
+      stmts.push(
+        DB.prepare(
+          "INSERT OR IGNORE INTO tags(slug) SELECT value FROM json_each(?) WHERE NOT EXISTS (SELECT 1 FROM ledger WHERE id = ?)",
+        ).bind(tagsJson, txId),
+      );
+    }
+    ledgerResultIdx.push(stmts.length);
+    stmts.push(
       DB.prepare(
         "INSERT INTO ledger(id,day,name,cents,account,category,kind,status,source,raw) VALUES(?,?,?,?,?,?,?,'posted',?,?) ON CONFLICT(id) DO NOTHING",
       ).bind(
-        "a:" + x.transaction_id,
+        txId,
         x.date,
         x.name,
         x.amount_cents,
@@ -261,15 +390,24 @@ async function handleSubmit(a, DB, clientId, reply) {
         "agent:" + clientId,
         JSON.stringify(x),
       ),
-    ),
-  );
+    );
+    if (tagsJson) {
+      stmts.push(
+        DB.prepare(
+          "INSERT OR IGNORE INTO transaction_tags(transaction_id, tag_slug) SELECT ?, value FROM json_each(?) WHERE changes() > 0",
+        ).bind(txId, tagsJson),
+      );
+    }
+  }
 
+  const results = await DB.batch(stmts);
   let inserted = 0;
   const duplicate_ids = [];
   for (let i = 0; i < rows.length; i++) {
-    if (changeCount(results[i]) > 0) inserted++;
+    if (changeCount(results[ledgerResultIdx[i]]) > 0) inserted++;
     else duplicate_ids.push(rows[i].transaction_id);
   }
+
   const structured = {
     submitted: rows.length,
     inserted,
@@ -301,6 +439,22 @@ async function handleList(rawArgs, DB, reply) {
     return reply(undefined, { code: -32602, message: "Invalid account" });
   if (a.status !== undefined && !STATUS_FILTERS.includes(a.status))
     return reply(undefined, { code: -32602, message: "Invalid status" });
+
+  const requiredTags = [];
+  if (a.tag !== undefined) {
+    const slug = normalizeTag(a.tag);
+    if (!slug)
+      return reply(undefined, { code: -32602, message: "Invalid tag" });
+    requiredTags.push(slug);
+  }
+  if (a.tags !== undefined) {
+    const checked = normalizeTags(a.tags);
+    if (!checked.ok)
+      return reply(undefined, { code: -32602, message: checked.error });
+    requiredTags.push(...checked.tags);
+  }
+  const filterTags = [...new Set(requiredTags)].sort();
+
   if (
     a.transaction_ids !== undefined &&
     (!Array.isArray(a.transaction_ids) ||
@@ -339,7 +493,7 @@ async function handleList(rawArgs, DB, reply) {
     params.push(a.account);
   }
   if (a.status === "pending_review") {
-    where.push("l.source != 'copilot' AND d.state IS NULL");
+    where.push(REVIEW_QUEUE_GUARD);
   } else if (a.status === "accepted") {
     where.push(
       "(d.state = 'accepted' OR (l.source = 'copilot' AND d.state IS NULL))",
@@ -350,16 +504,15 @@ async function handleList(rawArgs, DB, reply) {
     where.push("l.status = ?");
     params.push(a.status);
   }
+  for (const slug of filterTags) {
+    where.push(
+      "(EXISTS (SELECT 1 FROM transaction_tags tt WHERE tt.transaction_id = l.id AND tt.tag_slug = ?) OR EXISTS (SELECT 1 FROM transaction_splits ts JOIN split_tags st ON st.split_id = ts.id WHERE ts.transaction_id = l.id AND st.tag_slug = ?))",
+    );
+    params.push(slug, slug);
+  }
   if (a.transaction_ids) {
-    const expandedIds = [
-      ...new Set(
-        a.transaction_ids.flatMap((id) =>
-          id.startsWith("a:") ? [id] : ["a:" + id, id],
-        ),
-      ),
-    ];
     where.push("l.id IN (SELECT value FROM json_each(?))");
-    params.push(JSON.stringify(expandedIds));
+    params.push(JSON.stringify(expandTransactionIds(a.transaction_ids)));
   }
   if (cursor) {
     where.push("(l.day < ? OR (l.day = ? AND l.rowid < ?))");
@@ -382,8 +535,9 @@ async function handleList(rawArgs, DB, reply) {
   const next_cursor = has_more
     ? encodeCursor(page.at(-1).day, page.at(-1).seq)
     : null;
-  const transactions = page.map((row) => ({
-    transaction_id: row.id.startsWith("a:") ? row.id.slice(2) : row.id,
+  const hydrated = await hydrateTransactions(DB, page);
+  const transactions = hydrated.map((row) => ({
+    transaction_id: stripAgentPrefix(row.id),
     date: row.day,
     name: row.name,
     amount_cents: row.cents,
@@ -394,6 +548,8 @@ async function handleList(rawArgs, DB, reply) {
     review_state:
       row.state ?? (row.source === "copilot" ? "accepted" : "pending_review"),
     source: row.source === "copilot" ? "copilot" : "agent",
+    tags: row.tags,
+    splits: row.splits.map(formatMcpSplit),
   }));
   const structured = {
     transactions,
@@ -417,37 +573,42 @@ async function handleUpdate(a, DB, reply) {
   )
     return reply(undefined, { code: -32602, message: "Invalid updates" });
 
-  const targetIds = updates.map((u) =>
-    u.transaction_id.startsWith("a:")
-      ? u.transaction_id
-      : "a:" + u.transaction_id,
+  const targetIds = updates.map((u) => toAgentId(u.transaction_id));
+  const candidateIds = expandTransactionIds(
+    updates.map((u) => u.transaction_id),
   );
-  const candidateIds = [
-    ...new Set(
-      updates.flatMap((u) =>
-        u.transaction_id.startsWith("a:")
-          ? [u.transaction_id]
-          : ["a:" + u.transaction_id, u.transaction_id],
-      ),
-    ),
-  ];
 
-  const results = await DB.batch([
-    ...updates.map((u, i) =>
+  const stmts = [];
+  const updateResultIdx = [];
+  for (let i = 0; i < updates.length; i++) {
+    const u = updates[i];
+    updateResultIdx.push(stmts.length);
+    stmts.push(
       DB.prepare(
-        "UPDATE ledger SET category=COALESCE(?,category), kind=COALESCE(?,kind), name=COALESCE(?,name) WHERE id=? AND source!='copilot' AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.id=ledger.id)",
+        `UPDATE ledger SET category=COALESCE(?,category), kind=COALESCE(?,kind), name=COALESCE(?,name) WHERE id=? AND EXISTS (SELECT 1 FROM ledger l WHERE l.id = ledger.id AND ${REVIEW_QUEUE_GUARD})`,
       ).bind(
         u.category ?? null,
         u.type ?? null,
         u.name ?? null,
         targetIds[i],
       ),
-    ),
+    );
+    if ("tags" in u) {
+      const { tags } = normalizeTags(u.tags);
+      stmts.push(
+        ...replaceTransactionTagsStatements(DB, targetIds[i], tags, {
+          guardReviewQueue: true,
+        }),
+      );
+    }
+  }
+  stmts.push(
     DB.prepare(
       "SELECT id FROM ledger WHERE id IN (SELECT value FROM json_each(?))",
     ).bind(JSON.stringify(candidateIds)),
-  ]);
+  );
 
+  const results = await DB.batch(stmts);
   const existingIds = new Set(
     (results.at(-1)?.results || []).map((row) => row.id),
   );
@@ -456,7 +617,7 @@ async function handleUpdate(a, DB, reply) {
   const skipped_approved_ids = [];
   for (let i = 0; i < updates.length; i++) {
     const tid = updates[i].transaction_id;
-    if (changeCount(results[i]) > 0) updated_ids.push(tid);
+    if (changeCount(results[updateResultIdx[i]]) > 0) updated_ids.push(tid);
     else if (existingIds.has(targetIds[i]) || existingIds.has(tid))
       skipped_approved_ids.push(tid);
     else not_found_ids.push(tid);
@@ -472,6 +633,83 @@ async function handleUpdate(a, DB, reply) {
     skipped_approved_ids,
   };
   const summary = `Processed ${plural(structured.requested, "update")}: ${structured.updated} updated, ${structured.skipped_approved} skipped (already reviewed), ${structured.not_found} not found.`;
+  return reply(toolResult(summary, structured));
+}
+
+async function handleSplit(a, DB, reply) {
+  const req = parseSplitRequest(a, { allowedKeys: SPLIT_KEYS });
+  if (!req.ok) return reply(undefined, { code: -32602, message: req.error });
+  if (!isNonEmptyString(a.transaction_id))
+    return reply(undefined, { code: -32602, message: "Invalid transaction_id" });
+
+  const prefixedId = toAgentId(a.transaction_id);
+  const parent = await DB.prepare(
+    "SELECT l.id, l.cents, l.kind, l.source, d.state FROM ledger l LEFT JOIN decisions d ON l.id = d.id WHERE l.id = ? OR l.id = ? ORDER BY CASE WHEN l.id = ? THEN 0 ELSE 1 END LIMIT 1",
+  )
+    .bind(prefixedId, a.transaction_id, prefixedId)
+    .first();
+
+  if (!parent)
+    return reply(undefined, {
+      code: -32602,
+      message: "Transaction not found",
+    });
+  if (parent.source === "copilot" || parent.state != null)
+    return reply(undefined, {
+      code: -32602,
+      message: "Cannot split a reviewed or imported transaction via MCP",
+    });
+
+  let normalizedSplits = [];
+  if (!req.unsplit) {
+    const checked = validateSplitItems(req.splits, parent.cents, parent.kind, {
+      amountKey: "amount_cents",
+      kindKey: "type",
+    });
+    if (!checked.ok)
+      return reply(undefined, { code: -32602, message: checked.error });
+    normalizedSplits = checked.splits;
+  }
+
+  const batchResults = await DB.batch([
+    reviewQueueTouchStatement(DB, parent.id),
+    ...replaceTransactionSplitsStatements(DB, parent.id, normalizedSplits, {
+      guardReviewQueue: true,
+    }),
+  ]);
+
+  if (changeCount(batchResults[0]) === 0)
+    return reply(undefined, {
+      code: -32602,
+      message: "Cannot split a reviewed or imported transaction via MCP",
+    });
+
+  const displayId = stripAgentPrefix(parent.id);
+  const mcpSplits = normalizedSplits.map(formatMcpSplit);
+  const structured = {
+    transaction_id: displayId,
+    unsplit: req.unsplit,
+    split_count: mcpSplits.length,
+    amount_cents: parent.cents,
+    splits: mcpSplits,
+  };
+  const summary = req.unsplit
+    ? `Unsplit transaction ${displayId} (${parent.cents} cents).`
+    : `Split transaction ${displayId} (${parent.cents} cents) into ${plural(mcpSplits.length, "item")}.`;
+  return reply(toolResult(summary, structured));
+}
+
+async function handleListTags(rawArgs, DB, reply) {
+  const a = rawArgs === undefined ? {} : rawArgs;
+  if (!isPlainObject(a) || Object.keys(a).length > 0)
+    return reply(undefined, {
+      code: -32602,
+      message: "Invalid list_tags parameters",
+    });
+
+  const tags = await listTagSummaries(DB);
+  const structured = { tags, count: tags.length };
+  const summary = `Returned ${plural(tags.length, "tag")}.`;
   return reply(toolResult(summary, structured));
 }
 
@@ -509,7 +747,9 @@ export const apiHandler = {
     if (m.method === "ping") return reply({});
     if (m.method === "tools/list")
       return reply({
-        tools: hasWrite ? [submitTool, listTool, updateTool] : [listTool],
+        tools: hasWrite
+          ? [submitTool, listTool, updateTool, splitTool, listTagsTool]
+          : [listTool, listTagsTool],
       });
     if (m.method !== "tools/call")
       return reply(undefined, { code: -32601, message: "Unknown method" });
@@ -517,6 +757,8 @@ export const apiHandler = {
     const name = m.params?.name;
     if (name === listTool.name)
       return handleList(m.params?.arguments, DB, reply);
+    if (name === listTagsTool.name)
+      return handleListTags(m.params?.arguments, DB, reply);
     if (name === submitTool.name) {
       if (!hasWrite) return new Response(null, { status: 403 });
       return handleSubmit(m.params?.arguments, DB, ctx.auth.clientId, reply);
@@ -524,6 +766,10 @@ export const apiHandler = {
     if (name === updateTool.name) {
       if (!hasWrite) return new Response(null, { status: 403 });
       return handleUpdate(m.params?.arguments, DB, reply);
+    }
+    if (name === splitTool.name) {
+      if (!hasWrite) return new Response(null, { status: 403 });
+      return handleSplit(m.params?.arguments, DB, reply);
     }
     return reply(undefined, { code: -32602, message: "Unknown tool" });
   },

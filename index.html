@@ -175,9 +175,211 @@
     .grant button:hover {
       background: #fcece6;
     }
-    .mcp button:disabled {
+    .mcp button:disabled,
+    .split-editor button:disabled {
       opacity: 0.65;
+      cursor: not-allowed;
+    }
+    .mcp button:disabled {
       cursor: wait;
+    }
+    .tx {
+      padding: 13px 0;
+      border-bottom: 1px solid #eee;
+      overflow-wrap: anywhere;
+    }
+    .tx-main {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .tx-info {
+      flex: 1;
+      min-width: 180px;
+    }
+    .tx-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .btn-sm {
+      padding: 5px 10px;
+      font-size: 13px;
+      border-radius: 7px;
+    }
+    .pills,
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 6px;
+    }
+    .toolbar {
+      gap: 8px;
+      margin: 0 0 10px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: #eef2ed;
+      color: #172f2b;
+      border: 1px solid #d3ddd7;
+    }
+    .split-pill {
+      background: #e6f2ee;
+      color: #164c40;
+      border-color: #b7d7cc;
+      font-weight: 600;
+      margin-left: 6px;
+    }
+    .kind-pill {
+      background: #f2f1e8;
+      color: #546b64;
+    }
+    .filter-pill {
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 13px;
+      background: white;
+      color: #172f2b;
+      border: 1px solid #ccd5cf;
+    }
+    .filter-pill.active,
+    .filter-pill:hover {
+      background: #164c40;
+      color: white;
+      border-color: #164c40;
+    }
+    .pill-x {
+      border: 0;
+      background: transparent;
+      padding: 0 2px;
+      font-size: 14px;
+      line-height: 1;
+      color: #546b64;
+      border-radius: 4px;
+    }
+    .pill-x:hover {
+      background: #fcece6;
+      color: #953e23;
+    }
+    .tag-editor {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .tag-editor input {
+      padding: 4px 9px;
+      font-size: 13px;
+      width: 190px;
+    }
+    .split-list {
+      margin: 10px 0 0 18px;
+      padding-left: 14px;
+      border-left: 2px solid #d3ddd7;
+    }
+    .split-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 5px 0;
+      font-size: 14px;
+      flex-wrap: wrap;
+    }
+    .split-editor {
+      margin-top: 12px;
+      padding: 14px;
+      background: #f6f7f2;
+      border: 1px solid #d3ddd7;
+      border-radius: 12px;
+    }
+    .split-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      font-size: 14px;
+    }
+    .split-balanced {
+      color: #16856b;
+      font-weight: 600;
+    }
+    .split-unbalanced {
+      color: #953e23;
+      font-weight: 600;
+    }
+    .inline-error {
+      color: #953e23;
+      font-size: 13px;
+      font-weight: 500;
+      margin-top: 8px;
+    }
+    .inline-error:empty {
+      display: none;
+    }
+    .split-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-top: 8px;
+    }
+    .split-row input,
+    .split-row select {
+      padding: 6px 9px;
+      font-size: 13px;
+    }
+    .split-amt {
+      width: 100px;
+    }
+    .split-cat {
+      flex: 1 1 130px;
+    }
+    .split-kind {
+      width: 150px;
+    }
+    .split-name,
+    .split-tags {
+      flex: 1 1 130px;
+    }
+    .split-controls {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+    .danger {
+      color: #963c30;
+    }
+    .danger:hover {
+      background: #fcece6;
+      color: #963c30;
+    }
+    .tag-summary {
+      margin: 12px 0;
+      padding: 12px 16px;
+      background: #eef4f1;
+      border: 1px solid #c9ddd5;
+      border-radius: 12px;
+      font-size: 14px;
+    }
+    .tag-link {
+      color: #164c40;
+      text-decoration: none;
+    }
+    .tag-link:hover {
+      text-decoration: underline;
     }
     @media (max-width: 520px) {
       .mcp {
@@ -185,6 +387,10 @@
       }
       .grant div:first-child {
         flex-basis: 100%;
+      }
+      .split-list {
+        margin-left: 8px;
+        padding-left: 10px;
       }
     }
   </style>
@@ -256,12 +462,19 @@
           .replaceAll("&", "&amp;")
           .replaceAll("<", "&lt;")
           .replaceAll(">", "&gt;")
-          .replaceAll('"', "&quot;");
+          .replaceAll('"', "&quot;")
+          .replaceAll("'", "&#39;"),
+      KINDS = ["regular", "income", "internal transfer"];
     let rows = [],
       prefs,
       tab = "Budget",
       search = "",
-      offset = 0;
+      offset = 0,
+      selectedTags = [],
+      tagScope = "all",
+      splitDraft = null,
+      tagDraft = null;
+    const tagBusy = new Set();
     const money = (c) =>
         (c / 100).toLocaleString("en-US", {
           style: "currency",
@@ -269,7 +482,100 @@
         }),
       sum = (a) => a.reduce((v, x) => v + x.cents, 0),
       cat = (x) => x.override ?? x.category,
-      waiting = (x) => x.source !== "copilot" && !x.state;
+      waiting = (x) => x.source !== "copilot" && !x.state,
+      normalizeTag = (raw) => {
+        const s = String(raw ?? "")
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "");
+        return s.length >= 1 && s.length <= 64 ? s : "";
+      },
+      uniqueSorted = (list) => [...new Set(list.filter(Boolean))].sort(),
+      parseTagInput = (raw) => {
+        const parts = String(raw ?? "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const out = [];
+        for (const p of parts) {
+          const slug = normalizeTag(p);
+          if (!slug) return { ok: false, error: "Invalid tag: " + p };
+          out.push(slug);
+        }
+        const tags = uniqueSorted(out);
+        if (tags.length > 20)
+          return { ok: false, error: "At most 20 tags allowed." };
+        return { ok: true, tags };
+      },
+      tagsOf = (x) => (Array.isArray(x?.tags) ? x.tags : []),
+      rowSplits = (x) => (Array.isArray(x.splits) ? x.splits : []),
+      effectiveEntries = (x) => {
+        const splits = rowSplits(x),
+          baseTags = tagsOf(x);
+        return splits.length
+          ? splits.map((s) => ({
+              cents: s.cents,
+              category: s.category,
+              kind: s.kind,
+              name: s.name || x.name,
+              tags: uniqueSorted([...baseTags, ...tagsOf(s)]),
+            }))
+          : [
+              {
+                cents: x.cents,
+                category: cat(x),
+                kind: x.kind,
+                name: x.name,
+                tags: uniqueSorted(baseTags),
+              },
+            ];
+      },
+      allRowTags = (x) =>
+        uniqueSorted([
+          ...tagsOf(x),
+          ...rowSplits(x).flatMap(tagsOf),
+        ]),
+      isExcluded = (x) => {
+        try {
+          return JSON.parse(x.raw).excluded === "true";
+        } catch {
+          return false;
+        }
+      },
+      parseDollarsToCents = (str) => {
+        const s = String(str ?? "").trim().replace(/\$/g, ""),
+          m = /^([+-]?)(?:(\d+)(?:\.(\d{1,2}))?|\.(\d{1,2}))$/.exec(s);
+        if (!m) return null;
+        const sign = m[1] === "-" ? -1 : 1,
+          whole = Number(m[2] || "0"),
+          frac = Number(((m[3] ?? m[4] ?? "") + "00").slice(0, 2)),
+          cents = sign * (whole * 100 + frac);
+        if (!Number.isSafeInteger(cents)) return null;
+        return cents === 0 ? 0 : cents;
+      },
+      formatDollars = (cents) => (cents / 100).toFixed(2),
+      knownCategories = () =>
+        uniqueSorted([
+          ...rows.map(cat),
+          ...rows.flatMap((x) => rowSplits(x).map((s) => s.category)),
+          ...(prefs?.budgets || []).map((b) => b.category),
+        ]),
+      knownTags = () =>
+        uniqueSorted(
+          rows.filter((x) => x.state !== "ignored").flatMap(allRowTags),
+        ),
+      matchesSearch = (x, q) => {
+        if (!q) return true;
+        const needle = q.toLowerCase();
+        return [
+          x.name,
+          x.raw,
+          cat(x),
+          ...allRowTags(x),
+          ...rowSplits(x).flatMap((s) => [s.category, s.name]),
+        ].some((p) => String(p ?? "").toLowerCase().includes(needle));
+      };
     async function api(path, data) {
       const r = await fetch(path, {
         method: data ? "POST" : "GET",
@@ -278,12 +584,20 @@
         },
         body: JSON.stringify(data),
       });
-      if (!r.ok)
+      if (!r.ok) {
+        let msg = "";
+        try {
+          const body = await r.json();
+          if (body && typeof body.error === "string" && body.error)
+            msg = body.error;
+        } catch {}
         throw Error(
-          r.status === 403
-            ? "Access denied. Sign in again."
-            : "Request failed. Try again.",
+          msg ||
+            (r.status === 403
+              ? "Access denied. Sign in again."
+              : "Request failed. Try again."),
         );
+      }
       return r.json();
     }
     window.onunhandledrejection = (e) =>
@@ -436,12 +750,264 @@
     async function decide(i, state) {
       const x = rows[i],
         category =
-          state === "ignored" ? cat(x) : prompt("Confirm category", cat(x));
+          state === "ignored" || (waiting(x) && rowSplits(x).length)
+            ? cat(x)
+            : prompt("Confirm category", cat(x));
       if (category === null) return;
       await api("/review", { id: x.id, category, state });
       x.state = state;
       x.override = category;
       render();
+    }
+    function splitBalanceInfo(row, items) {
+      let allocated = 0,
+        hasInvalid = false;
+      for (const item of items) {
+        const c = parseDollarsToCents(item.amount);
+        if (c === null) hasInvalid = true;
+        else allocated += c;
+      }
+      if (hasInvalid)
+        return {
+          hasInvalid: true,
+          balanced: false,
+          remaining: null,
+          text: "Enter valid USD amounts",
+        };
+      const remaining = row.cents - allocated;
+      return {
+        hasInvalid: false,
+        balanced: remaining === 0,
+        remaining,
+        text: "Remaining: " + money(remaining),
+      };
+    }
+    function openSplitEditor(i) {
+      const row = rows[i];
+      if (!row) return;
+      if (splitDraft && splitDraft.row === row) {
+        splitDraft = null;
+        render();
+        return;
+      }
+      const existing = rowSplits(row);
+      const items = existing.length
+        ? existing.map((s) => ({
+            amount: formatDollars(s.cents),
+            category: s.category || "",
+            kind: s.kind || "regular",
+            name: s.name || "",
+            tags: tagsOf(s).join(", "),
+          }))
+        : (() => {
+            const first = Math.round(row.cents / 2),
+              second = row.cents - first,
+              c = cat(row),
+              k = row.kind || "regular";
+            return [
+              { amount: formatDollars(first), category: c, kind: k, name: "", tags: "" },
+              { amount: formatDollars(second), category: c, kind: k, name: "", tags: "" },
+            ];
+          })();
+      splitDraft = { row, items, error: "", saving: false };
+      render();
+    }
+    function updateSplitField(si, field, value) {
+      if (!splitDraft || !splitDraft.items[si]) return;
+      splitDraft.items[si][field] = value;
+      splitDraft.error = "";
+      const errEl = $("split-error");
+      if (errEl) errEl.textContent = "";
+      if (field === "amount") {
+        const balEl = $("split-balance");
+        if (balEl) {
+          const info = splitBalanceInfo(splitDraft.row, splitDraft.items);
+          balEl.textContent = info.text;
+          balEl.className = info.balanced ? "split-balanced" : "split-unbalanced";
+        }
+      }
+    }
+    function addSplitRow() {
+      if (!splitDraft) return;
+      const info = splitBalanceInfo(splitDraft.row, splitDraft.items);
+      splitDraft.items.push({
+        amount:
+          !info.hasInvalid && info.remaining !== 0
+            ? formatDollars(info.remaining)
+            : "",
+        category: cat(splitDraft.row),
+        kind: splitDraft.row.kind || "regular",
+        name: "",
+        tags: "",
+      });
+      splitDraft.error = "";
+      render();
+    }
+    function removeSplitRow(si) {
+      if (!splitDraft || splitDraft.items.length <= 2) return;
+      splitDraft.items.splice(si, 1);
+      splitDraft.error = "";
+      render();
+    }
+    function cancelSplitEditor() {
+      splitDraft = null;
+      render();
+    }
+    async function saveSplits() {
+      if (!splitDraft || splitDraft.saving) return;
+      const row = splitDraft.row;
+      const parsed = [];
+      for (const item of splitDraft.items) {
+        const cents = parseDollarsToCents(item.amount),
+          category = String(item.category ?? "").trim(),
+          tagCheck = parseTagInput(item.tags);
+        if (cents === null) {
+          splitDraft.error = "Every split needs a valid USD amount.";
+          render();
+          return;
+        }
+        if (!category) {
+          splitDraft.error = "Every split needs a category.";
+          render();
+          return;
+        }
+        if (!tagCheck.ok) {
+          splitDraft.error = tagCheck.error;
+          render();
+          return;
+        }
+        parsed.push({
+          cents,
+          category,
+          kind: item.kind,
+          name: String(item.name ?? "").trim(),
+          tags: tagCheck.tags,
+        });
+      }
+      const total = parsed.reduce((acc, s) => acc + s.cents, 0);
+      if (total !== row.cents) {
+        splitDraft.error =
+          "Split amounts must equal " +
+          money(row.cents) +
+          " (Remaining: " +
+          money(row.cents - total) +
+          ").";
+        render();
+        return;
+      }
+      splitDraft.saving = true;
+      splitDraft.error = "";
+      render();
+      try {
+        const res = await api("/splits", { id: row.id, splits: parsed });
+        row.splits = res.splits;
+        splitDraft = null;
+      } catch (e) {
+        splitDraft.saving = false;
+        splitDraft.error = e.message;
+      }
+      render();
+    }
+    async function unsplitRow() {
+      if (!splitDraft || splitDraft.saving) return;
+      const row = splitDraft.row;
+      splitDraft.saving = true;
+      splitDraft.error = "";
+      render();
+      try {
+        await api("/splits", { id: row.id, unsplit: true });
+        row.splits = [];
+        splitDraft = null;
+      } catch (e) {
+        splitDraft.saving = false;
+        splitDraft.error = e.message;
+      }
+      render();
+    }
+    function toggleTagEditor(i) {
+      const row = rows[i];
+      if (!row) return;
+      tagDraft =
+        tagDraft && tagDraft.row === row
+          ? null
+          : { row, value: "", error: "" };
+      render();
+      if (tagDraft) $("tag-input")?.focus?.();
+    }
+    async function addTags(i) {
+      const row = rows[i];
+      if (!row || tagBusy.has(row.id)) return;
+      const raw = tagDraft && tagDraft.row === row ? tagDraft.value : "",
+        checked = parseTagInput(raw);
+      if (!checked.ok || !checked.tags.length) {
+        if (tagDraft && tagDraft.row === row) {
+          tagDraft.error = checked.ok
+            ? "Enter a tag using letters or numbers."
+            : checked.error;
+          render();
+        }
+        return;
+      }
+      const merged = uniqueSorted([...tagsOf(row), ...checked.tags]);
+      if (merged.length > 20) {
+        if (tagDraft && tagDraft.row === row) {
+          tagDraft.error = "At most 20 tags allowed.";
+          render();
+        }
+        return;
+      }
+      tagBusy.add(row.id);
+      try {
+        const res = await api("/tags", { id: row.id, tags: merged });
+        row.tags = res.tags;
+        tagDraft = null;
+      } catch (e) {
+        if (tagDraft && tagDraft.row === row) tagDraft.error = e.message;
+        else $("error").textContent = e.message;
+      } finally {
+        tagBusy.delete(row.id);
+      }
+      render();
+    }
+    async function removeTag(i, tag) {
+      const row = rows[i];
+      if (!row || tagBusy.has(row.id)) return;
+      const next = tagsOf(row).filter((t) => t !== tag);
+      tagBusy.add(row.id);
+      render();
+      try {
+        const res = await api("/tags", { id: row.id, tags: next });
+        row.tags = res.tags;
+      } catch (e) {
+        $("error").textContent = e.message;
+      } finally {
+        tagBusy.delete(row.id);
+      }
+      render();
+    }
+    function toggleTagFilter(tag) {
+      selectedTags = selectedTags.includes(tag)
+        ? selectedTags.filter((t) => t !== tag)
+        : [...selectedTags, tag].sort();
+      offset = 0;
+      render();
+    }
+    function clearTagFilter() {
+      selectedTags = [];
+      offset = 0;
+      render();
+    }
+    function setTagScope(scope) {
+      tagScope = scope;
+      if (scope === "month" && !$("month").value)
+        $("month").value = new Date().toLocaleDateString("sv-SE").slice(0, 7);
+      render();
+    }
+    function viewTagTransactions(tag) {
+      selectedTags = [tag];
+      search = "";
+      if (tagScope === "all") $("month").value = "";
+      chooseTab("Transactions");
     }
     let connections = null,
       busy = false,
@@ -450,6 +1016,8 @@
     function chooseTab(name) {
       tab = name;
       offset = 0;
+      splitDraft = null;
+      tagDraft = null;
       if (typeof history !== "undefined")
         history.replaceState(
           null,
@@ -542,11 +1110,11 @@
           <li>In your agent’s settings, add a <b>remote MCP server</b>. Name it Money and paste the URL above.</li>
           <li>Choose <b>Streamable HTTP</b> and <b>OAuth</b>. Your client needs dynamic registration and PKCE (S256). Leave client credentials blank.</li>
           <li>Sign in on <b>${esc(location.host)}</b>. Check the client ID and callback URL, then select <b>Allow</b>. Keep your Money password in Money.</li>
-          <li>Return to your agent and look for <code>submit_transactions</code>, <code>list_transactions</code>, and <code>update_transactions</code> in its tools. Refresh the connections below to verify authorization.</li>
+          <li>Return to your agent and look for <code>submit_transactions</code>, <code>list_transactions</code>, <code>update_transactions</code>, <code>split_transaction</code>, and <code>list_tags</code> in its tools. Refresh the connections below to verify authorization.</li>
         </ol>
         <details><summary>Set up a transaction sync</summary>
-          <p>Connect your bank feed and set the schedule in your agent. Agents with <code>transactions:write</code> can submit posted transactions, list stored transactions to reconcile, and update unreviewed items in your review queue. Owner-approved edits stay protected, and agents cannot connect to your bank through Money.</p>
-          <p>Ask your agent to submit posted USD transactions in batches of up to 50 with a stable transaction ID, account nickname, date, merchant, signed cents, category and type. Use positive amounts for spending and negative amounts for credits.</p>
+          <p>Connect your bank feed and set the schedule in your agent. Agents with <code>transactions:write</code> can submit posted transactions, list stored transactions and tags, update unreviewed items in your review queue, and split transactions. Owner-approved edits stay protected, and agents cannot connect to your bank through Money.</p>
+          <p>Ask your agent to submit posted USD transactions in batches of up to 50 with a stable transaction ID, account nickname, date, merchant, signed cents, category, type, and optional tags. Use positive amounts for spending and negative amounts for credits.</p>
           <p>Repeated IDs are skipped and counted in the response. Check <b>Review</b> for new submissions and possible duplicates before accepting them into your budget.</p>
         </details>
       </section>
@@ -557,8 +1125,123 @@
         ${items || (connections ? "<p>No agents authorized yet.</p>" : "")}
       </section>`;
     }
+    function renderSplitEditor(row) {
+      const info = splitBalanceInfo(row, splitDraft.items),
+        canRemove = splitDraft.items.length > 2,
+        hasExisting = rowSplits(row).length > 0;
+      return `<div class="split-editor">
+        <div class="split-head">
+          <span>Parent total: <b>${money(row.cents)}</b></span>
+          <span id="split-balance" class="${info.balanced ? "split-balanced" : "split-unbalanced"}">${esc(info.text)}</span>
+        </div>
+        ${splitDraft.items
+          .map(
+            (item, si) => `<div class="split-row">
+          <input class="split-amt" type="text" inputmode="decimal" placeholder="0.00" aria-label="Split amount" value="${esc(item.amount)}" oninput="updateSplitField(${si},'amount',this.value)" />
+          <input class="split-cat" list="category-options" placeholder="Category" aria-label="Split category" value="${esc(item.category)}" oninput="updateSplitField(${si},'category',this.value)" />
+          <select class="split-kind" aria-label="Split type" onchange="updateSplitField(${si},'kind',this.value)">${KINDS.map((k) => `<option value="${esc(k)}"${item.kind === k ? " selected" : ""}>${esc(k)}</option>`).join("")}</select>
+          <input class="split-name" placeholder="Note (optional)" aria-label="Split note" value="${esc(item.name)}" oninput="updateSplitField(${si},'name',this.value)" />
+          <input class="split-tags" list="tag-options" placeholder="Tags (comma-separated)" aria-label="Split tags" value="${esc(item.tags)}" oninput="updateSplitField(${si},'tags',this.value)" />
+          <button type="button" class="btn-sm" aria-label="Remove split" ${canRemove ? `onclick="removeSplitRow(${si})"` : "disabled"}>×</button>
+        </div>`,
+          )
+          .join("")}
+        <div id="split-error" class="inline-error" role="status">${esc(splitDraft.error)}</div>
+        <div class="split-controls">
+          <button type="button" class="btn-sm" ${splitDraft.saving ? "disabled" : ""} onclick="addSplitRow()">+ Add split</button>
+          <button type="button" class="btn-sm active" ${splitDraft.saving ? "disabled" : ""} onclick="saveSplits()">Save splits</button>
+          ${hasExisting ? `<button type="button" class="btn-sm danger" ${splitDraft.saving ? "disabled" : ""} onclick="unsplitRow()">Unsplit</button>` : ""}
+          <button type="button" class="btn-sm" ${splitDraft.saving ? "disabled" : ""} onclick="cancelSplitEditor()">Cancel</button>
+        </div>
+      </div>`;
+    }
+    function renderTxRow(x, i, review) {
+      const splits = rowSplits(x),
+        tags = tagsOf(x),
+        tagsLocked = tagBusy.has(x.id),
+        possible =
+          review &&
+          rows.some(
+            (y) =>
+              y.day === x.day &&
+              y.cents === x.cents &&
+              y !== x &&
+              y.state !== "ignored",
+          ),
+        editingTags = tagDraft && tagDraft.row === x,
+        editingSplits = splitDraft && splitDraft.row === x;
+      let html = `<div class="tx"><div class="tx-main"><div class="tx-info"><b>${esc(x.name)}</b>${splits.length ? `<span class="pill split-pill">Split (${splits.length})</span>` : ""}<small>${esc(x.day + " · " + x.account + " · " + x.status)}</small>${esc(cat(x))}${possible ? " · Possible duplicate" : ""}<div class="pills">${tags
+        .map(
+          (t) =>
+            `<span class="pill">${esc(t)}<button type="button" class="pill-x" ${tagsLocked ? "disabled" : ""} aria-label="Remove tag ${esc(t)}" data-row="${i}" data-tag="${esc(t)}" onclick="removeTag(+this.dataset.row,this.dataset.tag)">×</button></span>`,
+        )
+        .join("")}${
+        editingTags
+          ? `<span class="tag-editor"><input id="tag-input" list="tag-options" placeholder="Tag name (comma-separated)" value="${esc(tagDraft.value)}" oninput="tagDraft.value=this.value" onkeydown="if(event.key==='Enter'){event.preventDefault();addTags(${i})}" /><button type="button" class="btn-sm active" ${tagsLocked ? "disabled" : ""} onclick="addTags(${i})">Add</button><button type="button" class="btn-sm" onclick="tagDraft=null;render()">Cancel</button>${tagDraft.error ? `<span class="inline-error">${esc(tagDraft.error)}</span>` : ""}</span>`
+          : `<button type="button" class="btn-sm" ${tagsLocked ? "disabled" : ""} onclick="toggleTagEditor(${i})">+ Tag</button>`
+      }</div></div><div class="tx-actions"><b>${money(x.cents)}</b><button type="button" class="btn-sm" onclick="openSplitEditor(${i})">${splits.length ? "Edit splits" : "Split"}</button><button type="button" class="btn-sm" onclick="decide(${i},'accepted')">${review ? "Accept" : "Edit category"}</button>${review ? `<button type="button" class="btn-sm" onclick="decide(${i},'ignored')">Ignore</button>` : ""}</div></div>`;
+      if (splits.length) {
+        html += `<div class="split-list">${splits
+          .map((s) => {
+            const stags = tagsOf(s);
+            return `<div class="split-item"><div><b>${esc(s.category || "Uncategorized")}</b>${s.name ? " · " + esc(s.name) : ""}${s.kind && s.kind !== "regular" ? ` <span class="pill kind-pill">${esc(s.kind)}</span>` : ""}${stags.map((t) => ` <span class="pill">${esc(t)}</span>`).join("")}</div><b>${money(s.cents)}</b></div>`;
+          })
+          .join("")}</div>`;
+      }
+      if (editingSplits) html += renderSplitEditor(x);
+      return html + "</div>";
+    }
+    function renderTagsTab() {
+      const scoped =
+          tagScope === "month" && $("month").value
+            ? rows.filter((x) => x.day.startsWith($("month").value))
+            : rows,
+        byTag = new Map(),
+        ensure = (t) => {
+          let entry = byTag.get(t);
+          if (!entry) {
+            entry = { tag: t, txCount: 0, spend: 0, pendingCount: 0 };
+            byTag.set(t, entry);
+          }
+          return entry;
+        };
+      for (const x of scoped) {
+        if (x.state === "ignored") continue;
+        const tags = allRowTags(x);
+        if (!tags.length) continue;
+        if (waiting(x)) {
+          for (const t of tags) ensure(t).pendingCount++;
+          continue;
+        }
+        if (x.status !== "posted" || isExcluded(x)) continue;
+        for (const t of tags) ensure(t).txCount++;
+        for (const e of effectiveEntries(x)) {
+          if (e.kind !== "regular") continue;
+          for (const t of e.tags) ensure(t).spend += e.cents;
+        }
+      }
+      const list = [...byTag.values()].sort(
+        (a, b) => b.spend - a.spend || a.tag.localeCompare(b.tag),
+      );
+      return `<div class="toolbar">
+        <button type="button" class="${tagScope === "all" ? "active" : ""}" onclick="setTagScope('all')">All dates</button>
+        <button type="button" class="${tagScope === "month" ? "active" : ""}" onclick="setTagScope('month')">Selected month</button>
+      </div>
+      <p>Posted USD regular spend · Splits counted without double-counting · Transfers and ignored rows excluded</p>
+      <section>${
+        list
+          .map(
+            (item) => `<div class="row"><div><b><a href="#" class="tag-link" data-tag="${esc(item.tag)}" onclick="event.preventDefault();viewTagTransactions(this.dataset.tag)">${esc(item.tag)}</a></b><small>${item.txCount} transaction${item.txCount === 1 ? "" : "s"}${item.pendingCount ? " · " + item.pendingCount + " in review" : ""}</small></div><b>${money(item.spend)}</b><button type="button" class="btn-sm" data-tag="${esc(item.tag)}" onclick="viewTagTransactions(this.dataset.tag)">View transactions</button></div>`,
+          )
+          .join("") || "No tagged transactions."
+      }</section>`;
+    }
     function render() {
-      $("month").hidden = !["Budget", "Transactions"].includes(tab);
+      $("month").hidden = !(
+        tab === "Budget" ||
+        tab === "Transactions" ||
+        (tab === "Tags" && tagScope === "month")
+      );
       if (tab === "Budget" && !$("month").value)
         $("month").value = new Date().toLocaleDateString("sv-SE").slice(0, 7);
       const queue = rows.filter(waiting),
@@ -571,6 +1254,7 @@
       $("tabs").innerHTML = [
         "Budget",
         "Transactions",
+        "Tags",
         "Review",
         "Snapshots",
         "Agents",
@@ -590,11 +1274,11 @@
       let h = "<h1>" + tab + "</h1>";
       if (tab === "Budget") {
         const posted = month.filter(
-            (x) =>
-              x.status === "posted" && JSON.parse(x.raw).excluded !== "true",
+            (x) => x.status === "posted" && !isExcluded(x),
           ),
-          spend = posted.filter((x) => x.kind === "regular"),
-          income = -sum(posted.filter((x) => x.kind === "income"));
+          entries = posted.flatMap(effectiveEntries),
+          spend = entries.filter((e) => e.kind === "regular"),
+          income = -sum(entries.filter((e) => e.kind === "income"));
         h +=
           "<section id=stats>" +
           [
@@ -609,12 +1293,12 @@
           "</section><p>Posted USD only · Transfers excluded · Limits repeat monthly</p><button onclick=budget()>Add category limit</button><section>";
         categories = [
           ...new Set([
-            ...spend.map(cat),
+            ...spend.map((e) => e.category),
             ...prefs.budgets.filter((x) => x.cents).map((x) => x.category),
           ]),
         ];
         const totals = categories.map((c) =>
-          sum(spend.filter((x) => cat(x) === c)),
+          sum(spend.filter((e) => e.category === c)),
         );
         h +=
           categories
@@ -648,18 +1332,51 @@
             .join("") || "No spending this month.";
         h += "</section>";
       } else if (tab === "Transactions" || tab === "Review") {
-        const review = tab === "Review";
-        if (!review)
+        const review = tab === "Review",
+          catList = knownCategories(),
+          tagList = uniqueSorted([...knownTags(), ...selectedTags]);
+        h += `<datalist id="category-options">${catList.map((c) => `<option value="${esc(c)}"></option>`).join("")}</datalist><datalist id="tag-options">${tagList.map((t) => `<option value="${esc(t)}"></option>`).join("")}</datalist>`;
+        if (!review) {
           h +=
-            '<input placeholder="Search all fields" value="' +
+            '<div class="toolbar"><input placeholder="Search all fields" value="' +
             esc(search) +
-            '" onchange="search=this.value;offset=0;render()"> <button onclick="document.getElementById(\'month\').value=\'\';offset=0;render()">All dates</button>';
+            '" onchange="search=this.value;offset=0;render()"><button type="button" onclick="document.getElementById(\'month\').value=\'\';offset=0;render()">All dates</button></div>';
+          if (tagList.length) {
+            h +=
+              '<div class="pills">' +
+              tagList
+                .map(
+                  (t) =>
+                    `<button type="button" class="filter-pill${selectedTags.includes(t) ? " active" : ""}" data-tag="${esc(t)}" onclick="toggleTagFilter(this.dataset.tag)">${esc(t)}</button>`,
+                )
+                .join("") +
+              (selectedTags.length
+                ? '<button type="button" class="btn-sm" onclick="clearTagFilter()">Clear tags</button>'
+                : "") +
+              "</div>";
+          }
+        }
         const list = review
           ? queue
-          : month.filter((x) =>
-              (x.raw + cat(x)).toLowerCase().includes(search.toLowerCase()),
+          : month.filter(
+              (x) =>
+                matchesSearch(x, search) &&
+                selectedTags.every((t) => allRowTags(x).includes(t)),
             );
         if (offset >= list.length) offset = 0;
+        if (!review && selectedTags.length) {
+          const tagSpend = sum(
+            list
+              .filter((x) => x.status === "posted" && !isExcluded(x))
+              .flatMap(effectiveEntries)
+              .filter(
+                (e) =>
+                  e.kind === "regular" &&
+                  selectedTags.every((t) => e.tags.includes(t)),
+              ),
+          );
+          h += `<div class="tag-summary">Filtered by <b>${selectedTags.map(esc).join(" + ")}</b> · ${list.length} transaction${list.length === 1 ? "" : "s"} · Posted regular spend: <b>${money(tagSpend)}</b></div>`;
+        }
         h +=
           "<p>" +
           list.length +
@@ -669,35 +1386,7 @@
             : "") +
           "</p><section>";
         for (const x of list.slice(offset, offset + 50)) {
-          const i = rows.indexOf(x),
-            possible =
-              review &&
-              rows.some(
-                (y) =>
-                  y.day === x.day &&
-                  y.cents === x.cents &&
-                  y !== x &&
-                  y.state !== "ignored",
-              );
-          h +=
-            "<div class=row><div><b>" +
-            esc(x.name) +
-            "</b><small>" +
-            esc(x.day + " · " + x.account + " · " + x.status) +
-            "</small>" +
-            esc(cat(x)) +
-            (possible ? " · Possible duplicate" : "") +
-            "</div><b>" +
-            money(x.cents) +
-            '</b><button onclick="decide(' +
-            i +
-            ",'accepted')\">" +
-            (review ? "Accept" : "Edit category") +
-            "</button>" +
-            (review
-              ? '<button onclick="decide(' + i + ",'ignored')\">Ignore</button>"
-              : "") +
-            "</div>";
+          h += renderTxRow(x, rows.indexOf(x), review);
         }
         h +=
           "</section>" +
@@ -707,7 +1396,8 @@
           (offset + 50 < list.length
             ? '<button onclick="offset+=50;render()">Next</button>'
             : "");
-      } else if (tab === "Snapshots")
+      } else if (tab === "Tags") h += renderTagsTab();
+      else if (tab === "Snapshots")
         h +=
           prefs.views
             .map(
